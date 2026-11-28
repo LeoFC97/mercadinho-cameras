@@ -27,6 +27,45 @@
 O que olhar: **mAP50** (0 a 1; acima de 0,7 já é bom) e o `por_classe` — produtos com menos de ~20 marcações
 costumam ficar perto de zero; é aí que vale tirar mais fotos.
 
+## Medir de verdade: validação cruzada (`avaliar.py`)
+
+A divisão treino/validação do export é um sorteio por foto: com poucas caixas, muitos produtos ficam sem nenhuma na validação e a
+métrica de um treino só não serve para comparar experimentos. O `avaliar.py` junta todas as fotos, divide em **5 partes** de forma
+estratificada por produto e **sem separar fotos do mesmo grupo** (mesma câmera, mesmo intervalo de 5 min: são quase iguais),
+treina 5 vezes e mede com um avaliador próprio, sempre na foto inteira:
+
+```
+python avaliar.py dataset_yolo.zip treinos/avaliacoes/<data>_foto_inteira --nome foto_inteira
+python avaliar.py dataset_yolo.zip treinos/avaliacoes/<data>_recortes_960 --nome recortes_960 --modo recortes \
+       --partes-de treinos/avaliacoes/<data>_foto_inteira/partes.json
+```
+
+- Padrão: 40 épocas (a curva estagna antes disso), `yolo11s.pt`, 960 px, até 150 fotos de fundo por treino; mesmo dataset + mesma
+  `--semente` = mesmas partes, e `--partes-de` força a divisão de outra rodada, para comparar caixa a caixa.
+- `--modo recortes` treina e prevê em janelas de `--lado` px (960) com `--sobreposicao` 0,5, pelo `recortes.py`: a foto HD não é
+  encolhida e o produto fica no tamanho natural. Fotos menores que a janela seguem inteiras.
+- Sai em `resumo.md` (pronto para colar num relatório): média ± desvio entre as partes de mAP50, mAP50-95, AP50 "tem produto" (sem
+  distinguir qual), precisão e recall com confiança ≥ 0,25; com todas as caixas juntas, quanto a rede **acertou**, **confundiu o
+  produto** ou **não viu**, os alarmes falsos em fotos sem produto, a tabela por produto com o número de caixas e as confusões mais
+  comuns. `resumo.json` tem tudo em números; `parte_<k>/previsoes.json` guarda as previsões para reanalisar sem treinar de novo;
+  `treinos/avaliacoes/historico.csv` ganha uma linha por rodada.
+- A métrica usa o `last.pt` de cada parte (fim do treino), sem escolher época pela validação. Produtos com uma caixa só, ou com
+  todas as fotos do mesmo instante, ficam sem exemplo de treino quando caem na validação: AP zero por construção; por isso o resumo
+  também traz o mAP só dos produtos com 5 caixas ou mais.
+- Custo medido no Mac M4 Max (28/11/2026): 1h13 a rodada em foto inteira e 2h20 em recortes. `--so-partes 0,1` roda só algumas partes e
+  `--perfil teste` (2 épocas, `yolo11n`, 640 px) só confere se tudo funciona.
+
+## Ver como a rede pensa (`ver_rede.py`)
+
+```
+python ver_rede.py treinos/<treino> dataset_yolo.zip        # gera treinos/<treino>/ver_rede.html (abre em qualquer navegador)
+```
+
+Página única com as fotos de validação: as caixas finais contra a marcação (verde acertou, laranja confundiu, vermelho alarme falso,
+tracejado vermelho marcada e não vista), um controle de limiar, as camadas que dá para pôr sobre a foto (calor das candidatas da cabeça,
+ativação P3/P4/P5 do backbone, Grad-CAM da caixa escolhida), a pontuação por produto ao clicar numa caixa, a curva de treino e a tabela
+das avaliações cruzadas. Opções: `--fotos`, `--fundo`, `--conf-min`, `--cam`, `--saida`. Precisa do `.pt` (PyTorch), não do ONNX.
+
 ## Pelo notebook (`treino.ipynb`)
 
 Faz o mesmo treino passo a passo, mostrando os dados, as marcações, o resultado por produto e as previsões lado a lado com as marcações.
