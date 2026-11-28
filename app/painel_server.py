@@ -85,8 +85,37 @@ def _prat_eventos(dia):
                             for v in perto)
             if m["tipo"] in ("retirada", "mexido") and not m["paga"]:
                 e["suspeito"] = True
+    # produtos que a rede neural viu na mesma câmera, na hora do evento (reconhecer.py)
+    try:
+        avs = ia_srv().avistamentos_dia(dia.strftime("%Y-%m-%d"))
+    except Exception:
+        avs = []
+    for e in evs:
+        vistos = [a for a in avs if a["cam"] == e["cam"] and a["inicio"] <= e["fim"] + 15 and a["fim"] >= e["inicio"] - 5]
+        e["produtos_vistos"] = [{"nome": a["nome"], "conf": a["conf"], "classe": a.get("classe")} for a in vistos[:6]]
     return {"dia": dia.strftime("%Y-%m-%d"), "eventos": sorted(evs, key=lambda e: e["inicio"], reverse=True),
             "vendas_ok": vendas_ok, "vendas_erro": erro}
+
+def _ia_avistamentos(dia):
+    """Produtos reconhecidos pela rede neural nas gravações do dia, cruzados com as vendas (foi pago?)."""
+    avs = ia_srv().avistamentos_dia(dia.strftime("%Y-%m-%d"))
+    vendas, vendas_ok, erro = [], False, ""
+    if avs:
+        try:
+            vendas = [i for i in m4u().vendas_cache(dia)["itens"] if i.get("t")]
+            vendas_ok = True
+        except Exception as e:
+            erro = str(e)
+    norm = lambda s: re.sub(r"\s+", " ", (s or "").lower()).strip()
+    for a in avs:
+        perto = [v for v in vendas if a["inicio"] - 120 <= v["t"] <= a["fim"] + 600]
+        a["vendas_perto"] = [{"t": v["t"], "produto": v["produto"], "qtd": v["qtd"]} for v in perto[:12]]
+        if not vendas_ok:
+            a["paga"] = None; continue
+        b, n = a.get("barras") or "", norm(a.get("nome"))
+        a["paga"] = any((b and v.get("barras") == b) or (n and (n in norm(v["produto"]) or norm(v["produto"]) in n)) for v in perto)
+    return {"dia": dia.strftime("%Y-%m-%d"), "avistamentos": avs, "vendas_ok": vendas_ok, "vendas_erro": erro,
+            "sem_venda": sum(1 for a in avs if a["paga"] is False)}
 
 _ESTOQUE = None
 def estoque_srv():
@@ -377,6 +406,12 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers(); self.wfile.write(data); return
+            if clean == "/api/ia/modelo": return self._json(200, ia.painel_modelo())
+            if clean == "/api/ia/avistamentos": return self._json(200, _ia_avistamentos(_dia_param(self.path)))
+            if clean.startswith("/api/ia/avist/"):
+                p = ia.caminho_avist(clean.rsplit("/", 1)[1])
+                if not p: return self._json(404, {"erro": "imagem não encontrada"})
+                return self._arquivo(p, "image/jpeg", cache="max-age=86400")
             if clean == "/api/ia/exportar.zip":
                 p = os.path.join(ia.exp, "dataset_yolo.zip")
                 if not os.path.isfile(p): return self._json(404, {"erro": "gere o pacote primeiro"})
@@ -386,15 +421,21 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(404, {"erro": str(e).strip("'\"")})
         except ValueError as e:
             return self._json(400, {"erro": str(e)})
+        except RuntimeError as e:
+            return self._json(503, {"erro": str(e)})
         except Exception as e:
             return self._json(500, {"erro": f"erro inesperado: {e}"})
     def _ia_post(self, clean):
         try:
             n = int(self.headers.get("Content-Length") or 0)
-            req = json.loads(self.rfile.read(n) or b"{}") if n else {}
             ia = ia_srv()
             parts = clean.strip("/").split("/")          # api, ia, recurso, [id], [acao]
             rec = parts[2]
+            if rec == "modelo" and len(parts) == 3:
+                # o corpo é o modelo_produtos.zip inteiro (gerado pelo rede_neural/treinar.py), não JSON
+                if n > 400 * 1024 * 1024: return self._json(413, {"erro": "arquivo grande demais"})
+                return self._json(200, {"ok": True, "modelo": ia.receber_modelo(self.rfile.read(n))})
+            req = json.loads(self.rfile.read(n) or b"{}") if n else {}
             if rec == "classes":
                 if len(parts) == 3: return self._json(200, ia.criar_classe(req))
                 cid = int(parts[3])
@@ -409,7 +450,16 @@ class Handler(SimpleHTTPRequestHandler):
             if rec == "imagens" and len(parts) >= 4:
                 if len(parts) == 5 and parts[4] == "apagar":
                     ia.apagar(parts[3]); return self._json(200, {"ok": True})
+                if len(parts) == 5 and parts[4] == "sugerir":
+                    return self._json(200, ia.sugerir(parts[3], req.get("conf", 0.25)))      # a rede sugere as caixas
                 return self._json(200, ia.rotular(parts[3], req))
+            if rec == "modelo" and len(parts) == 4 and parts[3] == "apagar":
+                ia.apagar_modelo(); return self._json(200, {"ok": True})
+            if rec == "instalar":
+                # deixa um pedido para o supervisor instalar numpy + onnxruntime (instalar_ia.py) e reiniciar o painel
+                os.makedirs(PEDIDOS, exist_ok=True)
+                open(os.path.join(PEDIDOS, "instalar_ia"), "w").write(str(time.time()))
+                return self._json(200, {"ok": True, "pedido": "instalar_ia"})
             if rec == "exportar":
                 return self._json(200, ia.exportar())
             return self._json(404, {"erro": "não encontrado"})
@@ -417,6 +467,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(404, {"erro": str(e).strip("'\"")})
         except ValueError as e:
             return self._json(400, {"erro": str(e)})
+        except RuntimeError as e:
+            return self._json(503, {"erro": str(e)})
         except Exception as e:
             return self._json(500, {"erro": f"erro inesperado: {e}"})
     # ---- prateleiras: zonas de interesse, catálogo e movimentações ----

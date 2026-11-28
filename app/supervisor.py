@@ -142,7 +142,19 @@ def build_procs():
             os.path.join(REC, cam, "%Y%m%d_%H%M%S.mp4")]))
     procs.append(Proc("manutencao", PYX + [os.path.join(HERE, "gravador.py")], baixa=True))
     procs.append(Proc("prateleiras", PYX + [os.path.join(HERE, "prateleiras.py")], baixa=True))   # zonas: o que saiu da prateleira
+    procs.append(Proc("reconhecer", PYX + [os.path.join(HERE, "reconhecer.py")], baixa=True))     # rede neural: produtos nas gravações
     return procs
+
+def instalar_ia():
+    """Instala numpy + onnxruntime no Python do sistema (instalar_ia.py), a pedido do painel. Demora alguns minutos."""
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    lf = os.path.join(LOGD, "instalar_ia.log")
+    try:
+        with open(lf, "a", encoding="utf-8") as out:
+            subprocess.run(PYX + [os.path.join(HERE, "instalar_ia.py")], cwd=HERE, stdout=out, stderr=subprocess.STDOUT,
+                           stdin=subprocess.DEVNULL, env=env, timeout=1800, creationflags=NOWIN)
+    except Exception as e:
+        log(f"instalar_ia: {type(e).__name__}: {e}")
 
 def reconfigurar(varrer=True):
     """Procura as câmeras de novo (opcional), testa a senha e gera a configuração (roda como SYSTEM, lê senha.txt)."""
@@ -230,7 +242,8 @@ ALTERADOS = []   # arquivos trocados na última atualização
 
 # o que reiniciar conforme o arquivo que mudou (gravação e go2rtc NÃO param numa atualização comum)
 MODULOS_PAINEL = {"painel_server.py", "market4u.py", "analise.py", "ocorrencias.py", "clipes.py", "ia.py",
-                  "leve.py", "diagnostico.py", "prateleiras.py"}
+                  "leve.py", "diagnostico.py", "prateleiras.py", "detector.py"}
+SO_POR_PEDIDO = ("scan_cameras.py", "setup_cameras.py", "gen_config.py", "reconfigurar.py", "servidor_24h.py", "instalar_ia.py")
 
 def quem_reiniciar(alterados):
     alvo = set()
@@ -241,12 +254,11 @@ def quem_reiniciar(alterados):
         if base in MODULOS_PAINEL: alvo.add("painel")
         if base == "gravador.py": alvo.add("manutencao")
         if base == "prateleiras.py": alvo.add("prateleiras")
-        if base in ("scan_cameras.py", "setup_cameras.py", "gen_config.py", "reconfigurar.py", "servidor_24h.py"):
+        if base in ("reconhecer.py", "detector.py"): alvo.add("reconhecer")
+        if base in SO_POR_PEDIDO:
             continue                              # só rodam quando pedidos
-        if base not in MODULOS_PAINEL and base not in ("gravador.py", "prateleiras.py", "supervisor.py",
-                                                       "scan_cameras.py", "setup_cameras.py", "gen_config.py",
-                                                       "reconfigurar.py", "servidor_24h.py"):
-            alvo |= {"painel", "manutencao", "prateleiras"}   # módulo novo/desconhecido: reinicia a análise e o painel
+        if base not in MODULOS_PAINEL and base not in ("gravador.py", "prateleiras.py", "reconhecer.py", "supervisor.py") + SO_POR_PEDIDO:
+            alvo |= {"painel", "manutencao", "prateleiras", "reconhecer"}   # módulo novo/desconhecido: reinicia a análise e o painel
     return alvo
 
 def atualizar(sha=None):
@@ -293,8 +305,8 @@ def versao_local():
     except OSError: return ""
 
 def pedido():
-    """Lê e consome um pedido deixado pelo painel/atalho: 'reconfigurar', 'reiniciar' ou 'atualizar'."""
-    for nome in ("atualizar", "reconfigurar", "reiniciar"):
+    """Lê e consome um pedido deixado pelo painel/atalho: 'reconfigurar', 'reiniciar', 'atualizar' ou 'instalar_ia'."""
+    for nome in ("atualizar", "reconfigurar", "reiniciar", "instalar_ia"):
         p = os.path.join(PEDIDOS, nome)
         if os.path.exists(p):
             try: os.remove(p)
@@ -368,6 +380,14 @@ def main():
                 ped = "atualizar"
         if ped:
             log(f"pedido recebido: {ped}")
+            if ped == "instalar_ia":
+                # bibliotecas da rede neural (numpy + onnxruntime): instala e reinicia só quem usa — a gravação continua
+                instalar_ia()
+                for p in procs:
+                    if p.name in ("painel", "reconhecer"):
+                        p.stop(); p.p = None
+                log("instalação da IA terminada; painel e reconhecedor reiniciados")
+                ped = None
             if ped == "atualizar":
                 antes = _hash_self()
                 n = atualizar()

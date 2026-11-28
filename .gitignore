@@ -26,3 +26,9 @@ dist/
 __pycache__/
 *.pyc
 .DS_Store
+# treino da IA (rede_neural/)
+rede_neural/.venv/
+rede_neural/dados/
+rede_neural/treinos/
+*.pt
+.ipynb_checkpoints/

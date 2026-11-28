@@ -6,6 +6,8 @@
 #   dados/ia/imagens/<id>_m.jpg  miniatura (para a galeria)
 #   dados/ia/rotulos/<id>.json   marcações: caixas (x,y,w,h de 0 a 1) com o produto de cada uma
 #   dados/ia/export/             pacote no formato YOLO (Ultralytics) para treinar na RTX
+#   dados/ia/modelo/             a rede em uso (modelo.onnx + modelo.json), enviada pela aba Modelo — roda no detector.py
+#   dados/ia/avistamentos/       produtos reconhecidos nas gravações pelo reconhecer.py (por dia, com recortes)
 #
 # Sem bibliotecas extras: o ffmpeg tira as fotos e o próprio Python lê o tamanho do JPEG.
 #
@@ -403,8 +405,186 @@ class IA:
         exp = os.path.join(self.exp, "dataset_yolo.zip")
         return {"classes": classes, "total": len(rots), "pendentes": por("pendente"), "rotuladas": por("rotulada"),
                 "fundo": por("fundo"), "caixas": sum(cont.values()), "disco_mb": round(tam / 1e6, 1), "lixeira": lixeira,
-                "pasta": self.dir,
+                "pasta": self.dir, "modelo": self.modelo_info(), "ia_instalada": self.ia_instalada()[0],
                 "export": {"tamanho": os.path.getsize(exp), "em": os.path.getmtime(exp)} if os.path.isfile(exp) else None}
+
+    # ---------- rede neural: modelo em uso, pré-rotulagem e avistamentos ----------
+    # O modelo (modelo.onnx + modelo.json) é gerado por rede_neural/treinar.py e chega pela aba IA → Modelo.
+    # Quem roda a rede é o detector.py (numpy + onnxruntime); o reconhecer.py usa o mesmo modelo nas gravações.
+    @property
+    def modelo_dir(self):
+        return os.path.join(self.dir, "modelo")
+
+    def ia_instalada(self):
+        """(True, versões) se numpy + onnxruntime estão no Python do servidor (conferido de novo a cada minuto)."""
+        c = getattr(self, "_inst", None)
+        if not c or time.time() - c[0] > 60:
+            import detector
+            c = self._inst = (time.time(), detector.disponivel())
+        return c[1]
+
+    def _tail(self, path, n=15):
+        try:
+            with open(path, "rb") as f:
+                f.seek(0, 2); tam = f.tell(); f.seek(max(0, tam - 64 * 1024))
+                return [l for l in f.read().decode("utf-8", "replace").splitlines() if l.strip()][-n:]
+        except OSError:
+            return []
+
+    def modelo_info(self, completo=False):
+        """Metadados do modelo em uso (ou None). completo=True acrescenta as classes (com 'no_catalogo') e o mAP por produto."""
+        onnx, meta_p = os.path.join(self.modelo_dir, "modelo.onnx"), os.path.join(self.modelo_dir, "modelo.json")
+        if not (os.path.isfile(onnx) and os.path.isfile(meta_p)):
+            return None
+        try:
+            meta = json.load(open(meta_p, encoding="utf-8"))
+        except Exception:
+            return None
+        info = {k: meta.get(k) for k in ("treinado_em", "modelo_base", "imgsz", "epocas", "perfil", "placa", "minutos",
+                                           "map50", "map50_95", "precisao", "recall")}
+        info.update(produtos=len(meta.get("classes", [])), recebido_em=os.path.getmtime(onnx),
+                    tamanho_mb=round(os.path.getsize(onnx) / 1e6, 1))
+        if completo:
+            mapa = self._mapa_classes(meta)
+            info["classes"] = [dict(c, id=mapa.get(int(c["indice"])), no_catalogo=mapa.get(int(c["indice"])) is not None)
+                               for c in meta.get("classes", [])]
+            info["por_classe"] = meta.get("por_classe", [])
+            info["dataset"] = meta.get("dataset")
+        return info
+
+    def _mapa_classes(self, meta):
+        """índice da rede → id do produto no catálogo de hoje (pelo id guardado no treino; se sumiu, pelo nome)."""
+        cls = self.classes()
+        ids = {c["id"] for c in cls}
+        por_nome = {c["nome"].strip().lower(): c["id"] for c in cls}
+        out = {}
+        for c in meta.get("classes", []):
+            cid = c.get("id")
+            if cid not in ids:
+                cid = por_nome.get((c.get("nome") or "").strip().lower())
+            out[int(c["indice"])] = cid
+        return out
+
+    def receber_modelo(self, data):
+        """Recebe o modelo_produtos.zip (modelo.onnx + modelo.json) e o põe em uso. O anterior vai para a lixeira."""
+        if not data or len(data) < 1000:
+            raise ValueError("arquivo vazio — envie o modelo_produtos.zip gerado pelo treinar.py")
+        try:
+            z = zipfile.ZipFile(io.BytesIO(data))
+            nomes = {os.path.basename(n): n for n in z.namelist() if not n.endswith("/")}
+            if "modelo.onnx" not in nomes or "modelo.json" not in nomes:
+                raise ValueError("o zip precisa ter modelo.onnx e modelo.json (gerados pelo rede_neural/treinar.py)")
+            meta = json.loads(z.read(nomes["modelo.json"]).decode("utf-8"))
+            if not isinstance(meta.get("classes"), list) or not meta["classes"]:
+                raise ValueError("modelo.json sem a lista de produtos")
+            onnx = z.read(nomes["modelo.onnx"])
+        except zipfile.BadZipFile:
+            raise ValueError("isso não é um arquivo .zip")
+        novo = self.modelo_dir + ".novo"
+        shutil.rmtree(novo, ignore_errors=True)
+        os.makedirs(novo)
+        with open(os.path.join(novo, "modelo.onnx"), "wb") as f:
+            f.write(onnx)
+        with open(os.path.join(novo, "modelo.json"), "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False, indent=1)
+        if self.ia_instalada()[0]:
+            import detector
+            try:
+                detector.Detector(novo, threads=1)        # confere que a rede carrega antes de pôr em uso
+            except Exception as e:
+                shutil.rmtree(novo, ignore_errors=True)
+                raise ValueError(f"o modelo.onnx não carregou: {e}")
+        with self.lock:
+            if os.path.isdir(self.modelo_dir):
+                lix = os.path.join(self.dir, "lixeira", "modelo_" + time.strftime("%Y%m%d-%H%M%S"))
+                os.makedirs(os.path.dirname(lix), exist_ok=True)
+                shutil.move(self.modelo_dir, lix)
+            os.replace(novo, self.modelo_dir)
+            self._det = None
+        return self.modelo_info(True)
+
+    def apagar_modelo(self):
+        """Tira o modelo de uso (vai para dados/ia/lixeira, nada é apagado de vez)."""
+        with self.lock:
+            if not os.path.isdir(self.modelo_dir):
+                raise KeyError("não há modelo em uso")
+            lix = os.path.join(self.dir, "lixeira", "modelo_" + time.strftime("%Y%m%d-%H%M%S"))
+            os.makedirs(os.path.dirname(lix), exist_ok=True)
+            shutil.move(self.modelo_dir, lix)
+            self._det = None
+
+    def _detector(self):
+        """A rede carregada (recarrega sozinha quando o modelo é trocado); None se não há modelo."""
+        import detector
+        d = getattr(self, "_det", None)
+        if d is not None and not d.mudou():
+            return d
+        if not os.path.isfile(os.path.join(self.modelo_dir, "modelo.onnx")):
+            self._det = None
+            return None
+        with self.lock:
+            self._det = detector.Detector(self.modelo_dir, threads=int(float(os.environ.get("IA_THREADS", "2"))))
+        return self._det
+
+    def sugerir(self, iid, conf=0.25):
+        """A rede sugere as caixas de uma foto. Não salva nada: a pessoa confere e salva pela tela Rotular."""
+        r = self.obter(iid)
+        jpg = os.path.join(self.img, iid + ".jpg") if r else None
+        if not r or not os.path.isfile(jpg):
+            raise KeyError("imagem não encontrada")
+        ok, msg = self.ia_instalada()
+        if not ok:
+            raise RuntimeError(f"IA não instalada no servidor ({msg}) — aba Modelo → Instalar IA")
+        det = self._detector()
+        if det is None:
+            raise RuntimeError("nenhum modelo em uso — envie o modelo_produtos.zip na aba Modelo")
+        try:
+            conf = min(0.95, max(0.05, float(conf or 0.25)))
+        except (TypeError, ValueError):
+            conf = 0.25
+        t0 = time.time()
+        dets = det.detectar_arquivo(jpg, conf=conf)
+        mapa = self._mapa_classes(det.info)
+        caixas = [{"classe": mapa.get(d["indice"]), "nome": d["nome"], "conf": d["conf"],
+                   "x": d["x"], "y": d["y"], "w": d["w"], "h": d["h"]} for d in dets[:50]]
+        return {"caixas": caixas, "ms": int((time.time() - t0) * 1000)}
+
+    def avistamentos_dia(self, dia):
+        """Produtos reconhecidos nas gravações do dia (gravados pelo reconhecer.py), do mais recente para o mais antigo."""
+        try:
+            lst = json.load(open(os.path.join(self.dir, "avistamentos", dia + ".json"), encoding="utf-8"))
+        except Exception:
+            lst = []
+        lst.sort(key=lambda a: a.get("inicio", 0), reverse=True)
+        return lst
+
+    def caminho_avist(self, nome):
+        if not re.match(r"^[\w-]{1,80}\.jpg$", nome or ""):
+            return None
+        p = os.path.join(self.dir, "avistamentos", "img", nome)
+        return p if os.path.isfile(p) else None
+
+    def painel_modelo(self):
+        """Tudo o que a aba IA → Modelo mostra: IA instalada?, modelo em uso, reconhecimento nas gravações."""
+        ok, msg = self.ia_instalada()
+        logs = os.path.join(self.here, "logs")
+        st, estado = {}, {}
+        try:
+            st = json.load(open(os.path.join(logs, "status.json"), encoding="utf-8")).get("processos", {})
+        except Exception:
+            pass
+        try:
+            estado = json.load(open(os.path.join(self.dir, "avistamentos", "estado.json"), encoding="utf-8"))
+        except Exception:
+            pass
+        instalando = os.path.exists(os.path.join(self.here, "pedidos", "instalar_ia")) or os.path.exists(os.path.join(logs, "instalar_ia.rodando"))
+        return {"ia_instalada": ok, "ia_msg": msg, "instalando": instalando,
+                "instalar_log": self._tail(os.path.join(logs, "instalar_ia.log"), 25),
+                "modelo": self.modelo_info(True),
+                "reconhecer": {"ativo": bool(st.get("reconhecer", {}).get("rodando")),
+                               "ligado": os.environ.get("IA_RECONHECER", "1") != "0",
+                               "fps": float(os.environ.get("IA_FPS", "1")), "conf": float(os.environ.get("IA_CONF", "0.5")),
+                               "analisado_ate": estado, "log": self._tail(os.path.join(logs, "reconhecer.log"), 15)}}
 
     # ---------- pacote para treino (YOLO / Ultralytics) ----------
     def exportar(self):

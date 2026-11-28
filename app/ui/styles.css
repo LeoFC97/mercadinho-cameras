@@ -317,7 +317,7 @@ body{
 .ia-venda{background:rgba(54,211,153,.08);border:1px solid rgba(54,211,153,.35);border-radius:var(--radius-sm);padding:8px;display:flex;flex-direction:column;gap:5px}
 .ia-vp{display:inline-flex;align-items:center;gap:6px;background:var(--panel);border:1px solid var(--line2);color:var(--txt);border-radius:999px;padding:4px 10px;font-size:12px;cursor:pointer;text-align:left}
 .ia-vp small{color:var(--muted)}
-.ia-cap,.ia-prods,.ia-exp,.ia-gal{flex:1;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:14px}
+.ia-cap,.ia-prods,.ia-exp,.ia-gal,.ia-mod{flex:1;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:14px}
 .ia-card{background:var(--bg2);border:1px solid var(--line);border-radius:var(--radius);padding:14px;display:flex;flex-direction:column;gap:10px;color:var(--txt)}
 .ia-card h3{margin:0;font-size:15px}
 .ia-card p{margin:0;font-size:12.5px}
@@ -348,6 +348,15 @@ body{
 .ia-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
 .ia-stats div{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius-sm);padding:8px 10px}
 .ia-stats small{display:block;color:var(--muted);font-size:11px}.ia-stats b{font-size:18px}
+/* aba Modelo (rede em uso, instalação, reconhecimento) e sugestão da IA na rotulagem */
+.ia-mod .ia-stats{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}
+.ia-sugauto{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);cursor:pointer}
+.ia-log{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius-sm);padding:8px 10px;margin:0;font:11px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--muted);max-height:160px;overflow:auto;white-space:pre-wrap;word-break:break-word}
+.ia-aviso{background:rgba(251,191,36,.1);border:1px solid rgba(251,191,36,.4);color:#fbbf24;border-radius:var(--radius-sm);padding:8px 10px;font-size:12.5px}
+.ia-avist{display:grid;grid-template-columns:96px minmax(90px,auto) 1fr auto;gap:10px;align-items:center;font-size:12.5px;padding:6px 8px;border-radius:7px;background:var(--panel);border:1px solid transparent}
+.ia-avist.sem{border-color:rgba(240,80,110,.45)}
+.ia-avist img,.ia-avist-vazio{width:96px;aspect-ratio:4/3;object-fit:cover;border-radius:5px;background:#000}
+.ia-avist-ac{display:flex;align-items:center;gap:8px;white-space:nowrap}
 @media (max-width: 900px){
   .ia-rot{flex-direction:column;overflow:auto}
   .ia-fila{flex:0 0 auto;flex-direction:row;overflow-x:auto;border-right:0;border-bottom:1px solid var(--line)}

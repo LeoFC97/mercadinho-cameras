@@ -229,7 +229,7 @@ function App() {
     </div>`);
   if (mode === 'ia')
     return shell(html`<div style=${{height:'100%'}}>
-      <${IAView} cameras=${CAMERAS} nameOf=${nameOf} go2rtc=${G} onExit=${() => setMode('live')} extraButtons=${html`${dbBtn}${pratBtn}${ocBtn}${vendasBtn}`} onToast=${showToast} />
+      <${IAView} cameras=${CAMERAS} nameOf=${nameOf} go2rtc=${G} onExit=${() => setMode('live')} onVer=${irRevisao} extraButtons=${html`${dbBtn}${pratBtn}${ocBtn}${vendasBtn}`} onToast=${showToast} />
       <div class=${'toast' + (toast ? ' show' : '')}>${toast}</div>
     </div>`);
   if (mode === 'ocorrencias')
