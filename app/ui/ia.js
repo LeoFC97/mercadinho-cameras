@@ -1,7 +1,7 @@
 // ia.js — aba "Inteligência Artificial": montar a base de fotos para treinar a rede que reconhece os produtos.
 // Rotular (caixas + produto, com sugestão automática da rede já treinada), Capturar (câmeras ao vivo em HD /
 // gravações no horário das vendas), Produtos (o que a IA vai aprender), Imagens (galeria), Exportar (pacote YOLO
-// para treinar na RTX) e Modelo (a rede em uso no servidor, instalação da IA e os produtos reconhecidos nas gravações).
+// para treinar no Mac) e Modelo (a rede em uso no servidor, instalação da IA e os produtos reconhecidos nas gravações).
 import { api, lerAutor, salvarAutor, dataHora, hhmmss, brl, isoDia, two } from './comum.js';
 const { useState, useEffect, useRef, useCallback, useMemo } = React;
 const html = htm.bind(React.createElement);
@@ -394,7 +394,7 @@ function Exportar({ resumo, recarregar, onToast }) {
         <div><small>Marcações</small><b>${resumo?.caixas ?? '…'}</b></div>
         <div><small>Produtos na meta</small><b>${prontos}/${(resumo?.classes || []).length}</b></div>
       </div>
-      <p class="vd-muted">Gera um arquivo .zip no formato YOLO (Ultralytics), com as fotos, as marcações, a lista de produtos e um passo a passo (COMO_TREINAR.txt) para treinar no PC com a RTX. Cerca de 20% das fotos ficam separadas para conferir o resultado.</p>
+      <p class="vd-muted">Gera um arquivo .zip no formato YOLO (Ultralytics), com as fotos, as marcações, a lista de produtos e um passo a passo (COMO_TREINAR.txt) para treinar no Mac (pasta rede_neural do projeto). Cerca de 20% das fotos ficam separadas para conferir o resultado.</p>
       <div class="ia-linha">
         <button class="vd-primary" disabled=${busy} onClick=${gerar}>${busy ? 'Gerando…' : '📦 Gerar pacote'}</button>
         ${ex ? html`<a class="vd-link" href="/api/ia/exportar.zip">⬇ Baixar pacote (${(ex.tamanho / 1e6).toFixed(1)} MB, de ${dataHora(ex.em)})</a>` : null}
@@ -460,7 +460,7 @@ function Modelo({ resumo, recarregar, onToast, onVer, cameras, nameOf }) {
       <h3>🧠 Rede neural em uso</h3>
       ${m === null ? html`<div class="vd-muted">Carregando…</div>`
       : !mod ? html`
-        <p class="vd-muted">Nenhum modelo no servidor ainda. O modelo é gerado no PC com a RTX (ou no Mac) pelo script <code>rede_neural/treinar.py</code>, a partir do pacote da aba Exportar: ele cria o arquivo <code>modelo_produtos.zip</code>. Envie esse arquivo aqui para a IA passar a sugerir caixas na rotulagem e a reconhecer produtos nas gravações.</p>
+        <p class="vd-muted">Nenhum modelo no servidor ainda. O modelo é gerado no Mac pelo script <code>rede_neural/treinar.py</code>, a partir do pacote da aba Exportar: ele cria o arquivo <code>modelo_produtos.zip</code>. Envie esse arquivo aqui para a IA passar a sugerir caixas na rotulagem e a reconhecer produtos nas gravações.</p>
         <div class="ia-linha">${botaoEnviar('⬆ Enviar modelo')}</div>`
       : html`
         <div class="ia-stats">

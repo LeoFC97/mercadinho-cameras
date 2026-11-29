@@ -1,31 +1,55 @@
-# Treino da IA dos produtos (PC com placa de vídeo)
+# Treino da IA dos produtos (no Mac)
 
-1. Na aba **IA** do painel, clique em **Exportar pacote** e baixe o `dataset_yolo.zip`.
-2. Descompacte numa pasta, por exemplo `C:\ia\dataset`.
-3. Instale o Python 3.11/3.12, o PyTorch com CUDA (https://pytorch.org, escolha Windows + CUDA) e depois
-   `pip install ultralytics onnx onnxslim onnxruntime`. (No Mac com Apple Silicon também funciona, pela MPS, só que mais devagar:
-   veja "Pelo notebook" abaixo para montar o `.venv`.)
-4. Rode (aceita o `.zip` direto ou a pasta descompactada):
+O Mac com Apple Silicon é a máquina de treino. Um PC com placa NVIDIA (CUDA) também serve, se um dia for preciso.
+
+1. Na aba **IA** do painel, clique em **Exportar pacote** e baixe o `dataset_yolo.zip`. Salve em `rede_neural/dados/` (pasta fora do Git).
+2. Prepare o ambiente uma vez, dentro de `rede_neural/`: `uv venv --python 3.12 .venv` e
+   `uv pip install --python .venv/bin/python ultralytics onnx onnxslim onnxruntime ipykernel jupyterlab pandas matplotlib pyyaml`.
+   (No PC com CUDA: instale antes o PyTorch com CUDA, https://pytorch.org, e depois o mesmo `pip install`.)
+3. Rode (aceita o `.zip` direto ou a pasta descompactada):
 
    ```
-   python treinar.py C:\ia\dataset_yolo.zip C:\ia\treinos\2026-11-04
+   .venv/bin/python treinar.py dados/dataset_yolo.zip treinos/2026-11-28_real
    ```
 
-   Parâmetros fixos por padrão (100 épocas, até 150 fotos sem produto, `yolo11s.pt`, imagem 960 px), para que
-   treinos futuros, com mais fotos, sejam comparáveis. Cada treino acrescenta uma linha em `C:\ia\treinos\historico.csv`.
+   Parâmetros fixos por padrão (100 épocas, até 150 fotos sem produto, `yolo11s.pt`, imagem 960 px, lote 16 no Mac), para que
+   treinos futuros, com mais fotos, sejam comparáveis. Uns 30 min no M4 Max. Cada treino acrescenta uma linha em `treinos/historico.csv`.
    Opções: `--epocas`, `--fundo`, `--modelo`, `--imgsz`, `--batch`; `--perfil teste` (modelo pequeno, 640 px, 10 épocas) só
    confere se tudo funciona.
 
-5. Resultado: `resultado.json` (mAP por produto), `run\weights\best.pt` (o modelo), `previsoes\` (fotos de validação com as caixas)
+4. Resultado: `resultado.json` (mAP por produto), `run/weights/best.pt` (o modelo), `previsoes/` (fotos de validação com as caixas)
    e **`modelo_produtos.zip`** (`modelo.onnx` + `modelo.json`): é este arquivo que o servidor usa.
 
-6. Pôr em uso na loja: aba **IA → Modelo** do painel → **Enviar modelo** (ou `--enviar http://100.117.219.7:8099` no `treinar.py`,
+5. Pôr em uso na loja: aba **IA → Modelo** do painel → **Enviar modelo** (ou `--enviar http://100.117.219.7:8099` no `treinar.py`,
    pelo Tailscale). Na primeira vez, clique antes em **Instalar IA no servidor** na mesma aba: o supervisor instala numpy + onnxruntime
    no Python embutido (alguns minutos) e reinicia o painel. Depois disso a tela Rotular ganha **✨ Sugerir caixas** e o `reconhecer.py`
    passa a anotar os produtos vistos nas gravações.
 
 O que olhar: **mAP50** (0 a 1; acima de 0,7 já é bom) e o `por_classe` — produtos com menos de ~20 marcações
-costumam ficar perto de zero; é aí que vale tirar mais fotos.
+costumam ficar perto de zero; é aí que vale tirar mais fotos. Para comparar experimentos de verdade, use o `avaliar.py` abaixo.
+
+## Mais fotos por produto: sessão de fotos nas câmeras (`sessao_fotos.py`)
+
+Com o Mac na rede da loja, o script abre a câmera direto (sem servidor), você mostra o produto, desenha a caixa uma vez com o
+mouse e um rastreador segue o produto enquanto você gira, aproxima e troca de mão. A cada meio segundo um quadro é salvo já
+rotulado, no formato do export e com os mesmos índices de produto:
+
+```
+.venv/bin/python sessao_fotos.py --camera 192.168.18.229      # senha em app/senha_teste.txt; --webcam 0 testa na webcam do Mac
+.venv/bin/python sessao_fotos.py --juntar dados/dataset_yolo.zip dados/dataset_com_sessoes   # export + sessões, para treinar
+```
+
+- Na janela: arrastar o mouse desenha a caixa; **ESPAÇO** grava/pausa; **R** redesenha; **P** troca o produto (número no terminal);
+  **S** salva o quadro agora; **Q** sai. Em vermelho = o rastreador perdeu o produto: mostre de novo ou redesenhe.
+- Sai em `rede_neural/sessoes/` (`images/`, `labels/`, `data.yaml`, `produtos.csv`, `sessoes.csv` com o registro), de propósito
+  fora de `dados/`: o notebook e o `treinar.py` só leem datasets prontos em `dados/`, nunca a captura. O `--juntar` é a ponte: gera um
+  dataset novo em `dados/` (export + sessões), e é esse que se aponta em `DATASET`. O nome dos arquivos
+  (`data-hora-cam_XXX`) faz o `avaliar.py` manter os quadros da mesma sessão na mesma parte. Quadros repetidos (mesma caixa e
+  mesma imagem) não são salvos. `--cada` muda o intervalo; `--rastreador mil` dispensa o modelo (o padrão `vit` baixa 1,3 MB uma vez).
+- Protocolo: cada produto em 2 ou 3 câmeras, perto e longe, girando devagar, na mão e apoiado onde ele fica de verdade, em horários
+  diferentes. Começar pelos produtos com menos caixas. Um minuto por produto e por câmera dá uns 100 quadros.
+- Honestidade na medida: quadros de uma sessão são parecidos entre si e valem menos que fotos de clientes diferentes. Ao treinar
+  com `--juntar`, as sessões entram só no treino; a validação continua sendo as fotos do export.
 
 ## Medir de verdade: validação cruzada (`avaliar.py`)
 
@@ -69,13 +93,15 @@ das avaliações cruzadas. Opções: `--fotos`, `--fundo`, `--conf-min`, `--cam`
 ## Pelo notebook (`treino.ipynb`)
 
 Faz o mesmo treino passo a passo, mostrando os dados, as marcações, o resultado por produto e as previsões lado a lado com as marcações.
-Escolhe o perfil sozinho: **teste** no Mac (`yolo11n`, 640 px, 10 épocas, só para ver se funciona) e **completo** no PC com a RTX (`yolo11s`, 960 px, 100 épocas).
+No Mac (MPS) e numa placa NVIDIA ele usa sozinho o perfil **completo** (`yolo11s`, 960 px, 100 épocas, os mesmos parâmetros do
+`treinar.py`); o perfil **teste** (`yolo11n`, 640 px, 10 épocas, só para ver se funciona) é o padrão sem placa de vídeo, ou
+descomentando `PERFIL = "teste"` na célula de configuração.
 
 1. Salve o `dataset_yolo.zip` exportado em `rede_neural/dados/` (pasta fora do Git). Outro caminho ou nome: variável de ambiente `DATASET`.
-2. Prepare o ambiente dentro de `rede_neural/`:
-   - Mac: `uv venv --python 3.12 .venv` e `uv pip install --python .venv/bin/python ultralytics ipykernel jupyterlab pandas matplotlib pyyaml`
-   - PC com a RTX: PyTorch com CUDA (https://pytorch.org) e depois `pip install ultralytics ipykernel jupyterlab pandas matplotlib pyyaml`
-3. Abra com `.venv/bin/jupyter lab treino.ipynb` (ou no VS Code, escolhendo o Python do `.venv`) e rode as células em ordem.
+2. Prepare o ambiente como no passo 2 acima (o mesmo `.venv`).
+3. Abra com `.venv/bin/jupyter lab treino.ipynb` (ou no Cursor / VS Code, escolhendo o Python do `.venv`) e rode as células em ordem.
+   O notebook só treina e avalia: lê o dataset apontado em `DATASET` (em `dados/`) e, na última parte, fotos avulsas em
+   `dados/fotos_teste/`. Nada de gerar fotos aqui; isso é dos scripts (`sessao_fotos.py` e companhia), que entregam um dataset novo em `dados/`.
 
 Os treinos ficam em `rede_neural/treinos/<data>_<perfil>/`, e o modelo é o `run/weights/best.pt`. A última célula gera o
 `modelo_produtos.zip` desse treino (o mesmo que o `treinar.py` gera), para enviar na aba Modelo.

@@ -32,3 +32,5 @@ rede_neural/dados/
 rede_neural/treinos/
 *.pt
 .ipynb_checkpoints/
+rede_neural/modelos/
+rede_neural/sessoes/

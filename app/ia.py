@@ -5,7 +5,7 @@
 #   dados/ia/imagens/<id>.jpg    fotos (das câmeras ao vivo em HD, ou tiradas das gravações)
 #   dados/ia/imagens/<id>_m.jpg  miniatura (para a galeria)
 #   dados/ia/rotulos/<id>.json   marcações: caixas (x,y,w,h de 0 a 1) com o produto de cada uma
-#   dados/ia/export/             pacote no formato YOLO (Ultralytics) para treinar na RTX
+#   dados/ia/export/             pacote no formato YOLO (Ultralytics) para treinar no Mac (rede_neural/)
 #   dados/ia/modelo/             a rede em uso (modelo.onnx + modelo.json), enviada pela aba Modelo — roda no detector.py
 #   dados/ia/avistamentos/       produtos reconhecidos nas gravações pelo reconhecer.py (por dia, com recortes)
 #
@@ -627,24 +627,23 @@ class IA:
                     "treino": n["train"], "validacao": n["val"], "produtos": len(usados)}
 
 
-COMO_TREINAR = """Como treinar a IA dos produtos no PC com a RTX
-================================================
+COMO_TREINAR = """Como treinar a IA dos produtos (no Mac com Apple Silicon)
+=========================================================
 
-1) Instale o Python 3.11 ou 3.12 e, no terminal:
-     pip install ultralytics
-   (a placa de vídeo NVIDIA precisa do driver atualizado; o Ultralytics instala o PyTorch com CUDA)
+1) Uma vez só, no terminal, dentro da pasta rede_neural do projeto mercadinho-cameras:
+     uv venv --python 3.12 .venv
+     uv pip install --python .venv/bin/python ultralytics onnx onnxslim onnxruntime
+   (num PC com placa NVIDIA também funciona: instale antes o PyTorch com CUDA, https://pytorch.org)
 
-2) Descompacte este arquivo numa pasta, por exemplo C:\\ia\\dataset, e entre nela:
-     cd C:\\ia\\dataset
+2) Salve este arquivo em rede_neural/dados/dataset_yolo.zip (não precisa descompactar).
 
-3) Treine (começa de um modelo já treinado em objetos comuns, então precisa de menos fotos):
-     yolo detect train data=data.yaml model=yolo11s.pt epochs=100 imgsz=960 batch=8
+3) Treine, ainda dentro de rede_neural/ (uns 30 min no M4 Max: 100 épocas, yolo11s, 960 px, lote 16):
+     .venv/bin/python treinar.py dados/dataset_yolo.zip treinos/AAAA-MM-DD_real
+   Ou abra o notebook treino.ipynb, que faz o mesmo passo a passo, mostrando os dados e os resultados.
+   O modelo fica em treinos/<pasta>/run/weights/best.pt e o arquivo para o painel em treinos/<pasta>/modelo_produtos.zip.
 
-   Com uma RTX série 30 leva de minutos a algumas horas, conforme o número de fotos.
-   O resultado fica em runs\\detect\\train\\weights\\best.pt
-
-4) Teste numa foto ou vídeo:
-     yolo detect predict model=runs\\detect\\train\\weights\\best.pt source=alguma_foto.jpg
+4) Envie o modelo_produtos.zip na aba IA -> Modelo do painel. Para medir a qualidade de verdade, use o avaliar.py
+   (veja rede_neural/TREINO.md).
 
 Dicas
 - Mire em pelo menos 100 a 150 marcações por produto, de câmeras e ângulos diferentes,

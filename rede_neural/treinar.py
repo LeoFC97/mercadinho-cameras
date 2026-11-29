@@ -3,12 +3,12 @@
 # Usa sempre os mesmos parâmetros e a mesma divisão treino/validação, para dar para comparar os treinos
 # conforme entram mais fotos. Cada treino grava resultado.json e acrescenta uma linha em historico.csv.
 #
-# Roda na RTX (CUDA), no Mac com Apple Silicon (MPS) ou, bem mais devagar, no processador.
+# Roda no Mac com Apple Silicon (MPS), numa placa NVIDIA (CUDA) ou, bem mais devagar, no processador.
 # No final exporta a rede para ONNX e monta modelo_produtos.zip (modelo.onnx + modelo.json): é esse
 # arquivo que o painel recebe na aba IA → Modelo, para a rede rodar no servidor sem PyTorch (app/detector.py).
 #
 # uso:
-#   pip install ultralytics onnx onnxslim onnxruntime   (na RTX instale antes o PyTorch com CUDA: https://pytorch.org)
+#   pip install ultralytics onnx onnxslim onnxruntime   (numa placa NVIDIA instale antes o PyTorch com CUDA: https://pytorch.org)
 #   python treinar.py <dataset.zip ou pasta> <pasta_saida> [--epocas 100] [--fundo 150] [--modelo yolo11s.pt]
 #                     [--imgsz 960] [--perfil completo|teste] [--enviar http://100.117.219.7:8099] [--sem-onnx]
 #
@@ -27,7 +27,7 @@ ap.add_argument("--modelo"); ap.add_argument("--imgsz", type=int)
 ap.add_argument("--perfil", choices=("completo", "teste"), default="completo")
 ap.add_argument("--enviar", help="URL do painel (ex.: http://100.117.219.7:8099)")
 ap.add_argument("--sem-onnx", action="store_true")
-ap.add_argument("--batch", type=int, help="tamanho do lote (padrão: automático na RTX, 16 no Mac, 8 no processador)")
+ap.add_argument("--batch", type=int, help="tamanho do lote (padrão: 16 no Mac, automático na CUDA, 8 no processador)")
 a = ap.parse_args()
 
 padrao = {"completo": (100, 150, "yolo11s.pt", 960), "teste": (10, 40, "yolo11n.pt", 640)}[a.perfil]
