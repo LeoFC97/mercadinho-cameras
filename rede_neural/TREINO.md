@@ -71,7 +71,7 @@ das avaliações cruzadas. Opções: `--fotos`, `--fundo`, `--conf-min`, `--cam`
 Faz o mesmo treino passo a passo, mostrando os dados, as marcações, o resultado por produto e as previsões lado a lado com as marcações.
 Escolhe o perfil sozinho: **teste** no Mac (`yolo11n`, 640 px, 10 épocas, só para ver se funciona) e **completo** no PC com a RTX (`yolo11s`, 960 px, 100 épocas).
 
-1. Salve o `dataset_yolo.zip` exportado em `rede_neural/dados/` (pasta fora do Git). Para testar sem o pacote de verdade, aponte `DATASET` para `dados/dataset_falso.zip`.
+1. Salve o `dataset_yolo.zip` exportado em `rede_neural/dados/` (pasta fora do Git). Outro caminho ou nome: variável de ambiente `DATASET`.
 2. Prepare o ambiente dentro de `rede_neural/`:
    - Mac: `uv venv --python 3.12 .venv` e `uv pip install --python .venv/bin/python ultralytics ipykernel jupyterlab pandas matplotlib pyyaml`
    - PC com a RTX: PyTorch com CUDA (https://pytorch.org) e depois `pip install ultralytics ipykernel jupyterlab pandas matplotlib pyyaml`
