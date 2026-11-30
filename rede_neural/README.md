@@ -21,7 +21,7 @@ A IA é só para identificar produtos — não é reconhecimento de pessoas.
 | Exportação | aba IA → **Exportar pacote** (ou `GET /api/ia/exportar.zip` após `POST /api/ia/exportar`) | `dataset_yolo.zip`: formato YOLO/Ultralytics, `data.yaml`, `produtos.csv`, divisão fixa ~80/20 por hash do id da imagem |
 | Script de treino | `rede_neural/treinar.py` (+ `TREINO.md`) | roda no Mac (MPS), que é a máquina de treino, ou numa placa NVIDIA (CUDA); parâmetros fixos para comparar treinos; grava `resultado.json`, uma linha em `historico.csv` e o **`modelo_produtos.zip`** (ONNX + metadados) que vai para o servidor |
 | **Medir de verdade** | `rede_neural/avaliar.py` + `recortes.py` | validação cruzada em 5 partes, estratificada por produto e por grupo (fotos da mesma câmera no mesmo intervalo de 5 min ficam juntas); avaliador próprio sempre na foto inteira, que compara **treino em foto inteira × treino em recortes** nas mesmas fotos; `treinos/avaliacoes/<data>_<nome>/resumo.md` |
-| **Sessão de fotos** | `rede_neural/sessao_fotos.py` | com o Mac na rede da loja, abre a câmera direto, você desenha a caixa uma vez e um rastreador segue o produto: quadros salvos já rotulados em `rede_neural/sessoes/` (fora de `dados/`), no formato do export; `--juntar` gera em `dados/` o dataset export + sessões que o notebook e o `treinar.py` consomem |
+| **Sessão de fotos** | `rede_neural/sessao_web.py` (página no navegador) e `rede_neural/sessao_fotos.py` (janela + terminal) | com o Mac na rede da loja, abre a câmera direto, você clica no produto, desenha a caixa uma vez e um rastreador segue o produto: quadros salvos já rotulados em `rede_neural/sessoes/` (fora de `dados/`), no formato do export, com miniaturas e contagem por produto; `sessao_fotos.py --juntar` gera em `dados/` o dataset export + sessões que o notebook e o `treinar.py` consomem |
 | **Ver como a rede pensa** | `rede_neural/ver_rede.py` | gera **uma página HTML** (sem servidor) com as fotos de validação: mapas de ativação do backbone (P3/P4/P5, EigenCAM), calor das ~10 mil candidatas da cabeça, caixas finais contra a marcação (acertou / confundiu / não viu), pontuação por produto ao clicar numa caixa, Grad-CAM, curva de treino e a tabela da validação cruzada; `treinos/<treino>/ver_rede.html` |
 | **A rede no servidor** | `app/detector.py` | roda o modelo ONNX só com **numpy + onnxruntime + ffmpeg** (sem PyTorch, cabe no Python embutido): letterbox, decodificação e NMS em numpy; conferido contra o Ultralytics (mesmas caixas, mesma classe, confiança ±0,08) |
 | Instalação no servidor | `app/instalar_ia.py` (pedido `instalar_ia` ao supervisor) | traz o pip para o Python embutido e instala numpy + onnxruntime; botão na aba IA → **Modelo** |
@@ -144,7 +144,7 @@ fechou o diagnóstico: o limite são os dados (poucas caixas por produto), não 
      prateleiras, variando escala, brilho, leve rotação e desfoque; medir com o `avaliar.py` (colar só com fotos da parte de treino,
      nunca com as de validação). Fotos de produto da internet (Open Food Facts devolve pelo código de barras) entram aqui, mas o
      catálogo precisa ter os códigos preenchidos (hoje `produtos.csv` está sem nenhum).
-   - **Sessão de fotos nas câmeras** (`sessao_fotos.py`, pronto): o Mac na loja, direto na câmera, caixa desenhada uma vez e o
+   - **Sessão de fotos nas câmeras** (`sessao_web.py` no navegador, `sessao_fotos.py` no terminal; prontos): o Mac na loja, direto na câmera, caixa desenhada uma vez e o
      rastreador segue; dezenas de quadros por minuto e por produto. Começar pelos 19 produtos com 1–4 caixas, em 2–3 câmeras e
      horários diferentes. Medir com `--juntar` + `avaliar.py`, lembrando que quadros da mesma sessão valem menos que fotos de clientes.
 3. **Dois estágios** (detector de uma classe "produto" + classificador do recorte por similaridade de embeddings) só depois de 2:
@@ -174,7 +174,8 @@ fechou o diagnóstico: o limite são os dados (poucas caixas por produto), não 
 - `rede_neural/treinar.py`, `rede_neural/TREINO.md` — treino, histórico e o `modelo_produtos.zip`.
 - `rede_neural/avaliar.py` — validação cruzada estratificada e o avaliador (mAP, "tem produto", acertou/confundiu/não viu);
   `rede_neural/recortes.py` — janelas de 960 px para treinar e prever em tamanho natural.
-- `rede_neural/sessao_fotos.py` — sessão de fotos nas câmeras com rastreador (quadros já rotulados).
+- `rede_neural/sessao_web.py` — sessão de fotos no navegador (câmera ao vivo, lista de produtos com contagens, caixa pelo mouse, rastreador, miniaturas).
+- `rede_neural/sessao_fotos.py` — a mesma sessão numa janela do OpenCV, pelo terminal; e o `--juntar` (export + sessões → dataset em `dados/`).
 - `rede_neural/ver_rede.py` — painel "como a rede pensa" (HTML único: ativações, calor das candidatas, Grad-CAM, pontuação por produto).
 - `app/detector.py` — a rede no servidor (ONNX Runtime + numpy; `python detector.py dados/ia/modelo foto.jpg` testa numa foto ou vídeo).
 - `app/reconhecer.py` — avistamentos nas gravações (`--uma-vez` roda um ciclo só, para testar).

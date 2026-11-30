@@ -12,6 +12,8 @@
 #   .venv/bin/python sessao_fotos.py --video trecho.mp4                # um vídeo gravado
 #   .venv/bin/python sessao_fotos.py --juntar dados/dataset_yolo.zip dados/dataset_com_sessoes   # export + sessões num dataset só
 #
+# A mesma sessão numa página do navegador, com a lista de produtos, contagens e miniaturas: sessao_web.py (mesma saída, mesmo --juntar).
+#
 # Separação: gerar fotos é trabalho deste script (e dos futuros, como colagem). O notebook e o treinar.py só recebem um dataset
 # pronto em dados/; nunca leem sessoes/. O --juntar é a ponte: produz um dataset novo em dados/.
 #

@@ -28,19 +28,26 @@ O Mac com Apple Silicon é a máquina de treino. Um PC com placa NVIDIA (CUDA) t
 O que olhar: **mAP50** (0 a 1; acima de 0,7 já é bom) e o `por_classe` — produtos com menos de ~20 marcações
 costumam ficar perto de zero; é aí que vale tirar mais fotos. Para comparar experimentos de verdade, use o `avaliar.py` abaixo.
 
-## Mais fotos por produto: sessão de fotos nas câmeras (`sessao_fotos.py`)
+## Mais fotos por produto: sessão de fotos nas câmeras (`sessao_web.py`)
 
-Com o Mac na rede da loja, o script abre a câmera direto (sem servidor), você mostra o produto, desenha a caixa uma vez com o
-mouse e um rastreador segue o produto enquanto você gira, aproxima e troca de mão. A cada meio segundo um quadro é salvo já
-rotulado, no formato do export e com os mesmos índices de produto:
+Com o Mac na rede da loja, a sessão de fotos roda numa página no navegador, sem precisar do servidor da loja: você escolhe a
+câmera, clica no produto na lista, mostra o produto à câmera, desenha a caixa uma vez com o mouse e um rastreador segue o produto
+enquanto você gira, aproxima e troca de mão. A cada meio segundo um quadro é salvo já rotulado, no formato do export e com os
+mesmos índices de produto:
 
 ```
-.venv/bin/python sessao_fotos.py --camera 192.168.18.229      # senha em app/senha_teste.txt; --webcam 0 testa na webcam do Mac
+.venv/bin/python sessao_web.py                  # abre http://localhost:8787; senha das câmeras em app/senha_teste.txt
+.venv/bin/python sessao_web.py --webcam 0       # testa em casa com a webcam do Mac (--video trecho.mp4 testa com um vídeo)
 .venv/bin/python sessao_fotos.py --juntar dados/dataset_yolo.zip dados/dataset_com_sessoes   # export + sessões, para treinar
 ```
 
-- Na janela: arrastar o mouse desenha a caixa; **ESPAÇO** grava/pausa; **R** redesenha; **P** troca o produto (número no terminal);
-  **S** salva o quadro agora; **Q** sai. Em vermelho = o rastreador perdeu o produto: mostre de novo ou redesenhe.
+- Na página: a lista de câmeras vem de `app/cameras_conhecidas.json` (ou digite o IP; **Procurar câmeras** varre a rede, uns 2 min);
+  a lista de produtos mostra quantas caixas cada um tem no export e na sessão, com os de menos fotos primeiro (em amarelo os com menos
+  de 10); arrastar o mouse desenha a caixa; **Gravar** (espaço) salva a cada ½ s; **Salvar agora** (S); **Redesenhar** (R); trocar de
+  produto pausa a gravação. Borda vermelha = o rastreador perdeu o produto: mostre de novo ou redesenhe. As miniaturas embaixo
+  mostram o que foi salvo (ficam de uma vez para a outra) e o ✕ apaga um quadro que saiu ruim. Na primeira vez o modelo do rastreador
+  (1,3 MB) é baixado; sem internet ele cai para o rastreador MIL, mais fraco, e avisa.
+- `sessao_fotos.py --camera 192.168.18.229` faz o mesmo numa janela do OpenCV, com o produto escolhido por número no terminal.
 - Sai em `rede_neural/sessoes/` (`images/`, `labels/`, `data.yaml`, `produtos.csv`, `sessoes.csv` com o registro), de propósito
   fora de `dados/`: o notebook e o `treinar.py` só leem datasets prontos em `dados/`, nunca a captura. O `--juntar` é a ponte: gera um
   dataset novo em `dados/` (export + sessões), e é esse que se aponta em `DATASET`. O nome dos arquivos
@@ -101,7 +108,7 @@ descomentando `PERFIL = "teste"` na célula de configuração.
 2. Prepare o ambiente como no passo 2 acima (o mesmo `.venv`).
 3. Abra com `.venv/bin/jupyter lab treino.ipynb` (ou no Cursor / VS Code, escolhendo o Python do `.venv`) e rode as células em ordem.
    O notebook só treina e avalia: lê o dataset apontado em `DATASET` (em `dados/`) e, na última parte, fotos avulsas em
-   `dados/fotos_teste/`. Nada de gerar fotos aqui; isso é dos scripts (`sessao_fotos.py` e companhia), que entregam um dataset novo em `dados/`.
+   `dados/fotos_teste/`. Nada de gerar fotos aqui; isso é dos scripts (`sessao_web.py`, `sessao_fotos.py` e companhia), que entregam um dataset novo em `dados/`.
 
 Os treinos ficam em `rede_neural/treinos/<data>_<perfil>/`, e o modelo é o `run/weights/best.pt`. A última célula gera o
 `modelo_produtos.zip` desse treino (o mesmo que o `treinar.py` gera), para enviar na aba Modelo.
