@@ -26,7 +26,7 @@
 #
 # As fotos de uma sessão são parecidas entre si: o nome do arquivo (data-hora-cam_XXX) faz o avaliar.py mantê-las juntas
 # na mesma parte, e a medida de verdade continua sendo as fotos das vendas. Variar câmera, distância, mão e horário.
-import argparse, csv, os, random, re, shutil, sys, tempfile, threading, time, zipfile
+import argparse, csv, json, os, random, re, shutil, sys, tempfile, threading, time, zipfile
 from pathlib import Path
 from urllib.parse import quote
 
@@ -69,6 +69,41 @@ def ler_produtos(origem):
     if not prods:
         sys.exit(f"não achei a lista de produtos em {origem}")
     return prods
+
+
+EXTRA_PADRAO = AQUI / "produtos_extra.csv"
+
+
+def ler_extras(arquivo=EXTRA_PADRAO):
+    """Produtos cadastrados aqui no Mac, fora do export (produtos_extra.csv, índices seguem os do export):
+    ([(indice, nome, id, barras)], {indice: unidades vendidas em 3 meses})."""
+    arquivo = Path(arquivo).expanduser(); prods, vendas = [], {}
+    if arquivo.exists():
+        with open(arquivo, encoding="utf-8", newline="") as f:
+            for r in csv.DictReader(f, delimiter=";"):
+                i = int(r["indice"]); prods.append((i, r["nome"], r.get("id", ""), r.get("codigo_de_barras", "")))
+                if (r.get("vendas_3_meses") or "").strip().isdigit():
+                    vendas[i] = int(r["vendas_3_meses"])
+    return prods, vendas
+
+
+def adicionar_extra(arquivo, prods, nome, barras="", categoria=""):
+    """Acrescenta um produto novo ao produtos_extra.csv com o próximo índice livre. Se o nome já existe, devolve o que há."""
+    nome = " ".join(str(nome).split())
+    if not nome:
+        raise ValueError("nome vazio")
+    for p in prods:
+        if p[1].casefold() == nome.casefold():
+            return p
+    arquivo = Path(arquivo).expanduser()
+    i = max([p[0] for p in prods], default=-1) + 1
+    existe = arquivo.exists() and arquivo.stat().st_size > 0
+    with open(arquivo, "a", encoding="utf-8", newline="") as f:
+        w = csv.writer(f, delimiter=";")
+        if not existe:
+            w.writerow(["indice", "id", "nome", "codigo_de_barras", "categoria", "vendas_3_meses"])
+        w.writerow([i, "", nome, barras, categoria, ""])
+    return (i, nome, "", barras)
 
 
 def escolher_produto(prods, atual=None):
@@ -149,16 +184,20 @@ class Sessao:
         self.raiz = Path(saida).expanduser(); self.camera = camera
         for p in ("images/train", "labels/train"):
             (self.raiz / p).mkdir(parents=True, exist_ok=True)
-        nomes = "\n".join(f"  {i}: {nome!r}" for i, nome, _, _ in prods)
-        (self.raiz / "data.yaml").write_text(f"path: {self.raiz.resolve().as_posix()}\ntrain: images/train\nval: images/train\nnames:\n{nomes}\n", encoding="utf-8")
-        with open(self.raiz / "produtos.csv", "w", encoding="utf-8", newline="") as f:
-            w = csv.writer(f, delimiter=";"); w.writerow(["indice", "id", "nome", "codigo_de_barras"])
-            for i, nome, pid, barras in prods:
-                w.writerow([i, pid, nome, barras])
+        self.escrever_lista(prods)
         self.log = self.raiz / "sessoes.csv"
         if not self.log.exists():
             self.log.write_text("quando;camera;produto;arquivo;x;y;w;h\n", encoding="utf-8")
         self.n = 0; self.ultimo = None
+
+    def escrever_lista(self, prods):
+        """data.yaml e produtos.csv da sessão com todos os produtos (export + extras); chamado de novo quando um é cadastrado."""
+        nomes = "\n".join(f"  {i}: {json.dumps(nome, ensure_ascii=False)}" for i, nome, _, _ in sorted(prods))
+        (self.raiz / "data.yaml").write_text(f"path: {self.raiz.resolve().as_posix()}\ntrain: images/train\nval: images/train\nnames:\n{nomes}\n", encoding="utf-8")
+        with open(self.raiz / "produtos.csv", "w", encoding="utf-8", newline="") as f:
+            w = csv.writer(f, delimiter=";"); w.writerow(["indice", "id", "nome", "codigo_de_barras"])
+            for i, nome, pid, barras in sorted(prods):
+                w.writerow([i, pid, nome, barras])
 
     def salvar(self, quadro, classe, caixa, nome_produto):
         H, W = quadro.shape[:2]
@@ -192,8 +231,44 @@ class Sessao:
         return float(np.abs(novo.astype(np.int16) - rec.astype(np.int16)).mean()) < dif_lim
 
 
-def juntar(export, sessoes, destino):
-    """Export do painel + sessões → um dataset só (as sessões entram só no treino)."""
+def separar_validacao(sessoes, fracao=0.25, intervalo=60):
+    """Escolhe quadros da sessão para a validação, por produto: blocos de tempo (quadros a menos de `intervalo` s um do outro
+    são quase iguais e ficam juntos); os últimos blocos vão para a validação até somar `fracao` dos quadros do produto. Um
+    produto com um bloco só cede o fim desse bloco (vale menos: são quadros parecidos com os do treino). Devolve {stem}."""
+    log = Path(sessoes) / "sessoes.csv"
+    if not log.exists() or fracao <= 0:
+        return set()
+    por = {}
+    with open(log, encoding="utf-8", newline="") as f:
+        for r in csv.DictReader(f, delimiter=";"):
+            por.setdefault(r["produto"], []).append((time.mktime(time.strptime(r["quando"], "%Y-%m-%d %H:%M:%S")), r["arquivo"]))
+    val = set()
+    for produto, rs in por.items():
+        rs.sort(); blocos = [[rs[0]]]
+        for t, stem in rs[1:]:
+            if t - blocos[-1][-1][0] < intervalo:
+                blocos[-1].append((t, stem))
+            else:
+                blocos.append([(t, stem)])
+        alvo = max(1, round(len(rs) * fracao))
+        if len(blocos) == 1:
+            escolhidos = [stem for _, stem in rs[-alvo:]]
+        else:
+            escolhidos = []
+            for b in reversed(blocos):
+                if len(escolhidos) >= alvo or len(escolhidos) + len(b) > len(rs) - 1:
+                    break
+                escolhidos += [stem for _, stem in b]
+            if not escolhidos:
+                escolhidos = [stem for _, stem in blocos[-1]]
+        val.update(escolhidos)
+        print(f"  {produto[:45]:45s} {len(rs):3d} quadros em {len(blocos)} bloco(s): {len(escolhidos)} para a validação")
+    return val
+
+
+def juntar(export, sessoes, destino, val_sessao=0.0):
+    """Export do painel + sessões → um dataset só. As sessões entram no treino e, com val_sessao > 0, uma parte delas (por
+    blocos de tempo) vai para images/val_sessao, somada à validação; data_sessao.yaml mede só nessa parte (a câmera da sessão)."""
     export = Path(export).expanduser(); destino = Path(destino).expanduser(); sessoes = Path(sessoes).expanduser()
     if export.is_file():
         tmp = Path(tempfile.mkdtemp(prefix="export_"))
@@ -203,14 +278,43 @@ def juntar(export, sessoes, destino):
     if destino.exists():
         shutil.rmtree(destino)
     shutil.copytree(export, destino)
-    n = 0
+    val = separar_validacao(sessoes, val_sessao)
+    for p in ("images/val_sessao", "labels/val_sessao"):
+        (destino / p).mkdir(parents=True, exist_ok=True)
+    n = nv = 0
     for img in (sessoes / "images/train").glob("*.jpg"):
         lab = sessoes / "labels/train" / f"{img.stem}.txt"
         if lab.exists():
-            shutil.copy(img, destino / "images/train" / img.name); shutil.copy(lab, destino / "labels/train" / lab.name); n += 1
+            parte = "val_sessao" if img.stem in val else "train"
+            shutil.copy(img, destino / "images" / parte / img.name); shutil.copy(lab, destino / "labels" / parte / lab.name)
+            if parte == "train":
+                n += 1
+            else:
+                nv += 1
     y = destino / "data.yaml"
-    y.write_text(re.sub(r"^path:.*$", f"path: {destino.resolve().as_posix()}", y.read_text(encoding="utf-8"), flags=re.M), encoding="utf-8")
-    print(f"{n} fotos de sessão somadas ao treino em {destino} (validação = só as fotos do export)")
+    txt = re.sub(r"^path:.*$", f"path: {destino.resolve().as_posix()}", y.read_text(encoding="utf-8"), flags=re.M)
+    if nv:
+        txt = re.sub(r"^val:.*$", "val: [images/val, images/val_sessao]", txt, flags=re.M)
+    extras = 0
+    if (sessoes / "produtos.csv").exists():      # produtos cadastrados no Mac (produtos_extra.csv) que o export não conhece
+        import yaml
+        nomes = {int(k): str(v) for k, v in (yaml.safe_load(txt).get("names") or {}).items()}
+        with open(sessoes / "produtos.csv", encoding="utf-8", newline="") as f:
+            for r in csv.DictReader(f, delimiter=";"):
+                i = int(r["indice"])
+                if i in nomes and nomes[i] != r["nome"]:
+                    print(f"  aviso: índice {i} é {nomes[i]!r} no export e {r['nome']!r} na sessão; fica o do export")
+                elif i not in nomes:
+                    nomes[i] = r["nome"]; extras += 1
+        if extras:
+            bloco = "names:\n" + "\n".join(f"  {i}: {json.dumps(nomes[i], ensure_ascii=False)}" for i in sorted(nomes)) + "\n"
+            txt = re.sub(r"^names:\n(?:[ \t]+.*\n?)*", bloco, txt, flags=re.M)
+            shutil.copy(sessoes / "produtos.csv", destino / "produtos.csv")
+    y.write_text(txt, encoding="utf-8")
+    if nv:
+        (destino / "data_sessao.yaml").write_text(re.sub(r"^val:.*$", "val: images/val_sessao", txt, flags=re.M), encoding="utf-8")
+    print(f"{n} fotos de sessão somadas ao treino e {nv} à validação em {destino} ({extras} produto(s) só da sessão; "
+          f"data_sessao.yaml mede só a parte da sessão)")
 
 
 # ---------------------------------------------------------------- janela
@@ -262,10 +366,12 @@ def main():
     f.add_argument("--webcam", type=int, help="índice da webcam (0 = a do Mac)")
     f.add_argument("--video", help="arquivo de vídeo")
     ap.add_argument("--juntar", nargs=2, metavar=("EXPORT", "DESTINO"), help="junta o export do painel com as sessões num dataset só")
+    ap.add_argument("--val-sessao", type=float, default=0.0, help="fração dos quadros de cada produto da sessão para a validação (padrão 0: sessão é só treino)")
     ap.add_argument("--senha-arquivo", help="arquivo com a senha das câmeras (padrão: app/senha_teste.txt)")
     ap.add_argument("--sub", type=int, default=0, help="0 = stream principal 1080p, 1 = leve")
     ap.add_argument("--produtos", default=str(AQUI / "dados" / "dataset_yolo.zip"), help="export (zip/pasta) ou produtos.csv")
     ap.add_argument("--saida", default=str(AQUI / "sessoes"), help="pasta da captura (padrão rede_neural/sessoes, fora de dados/)")
+    ap.add_argument("--extras", default=str(EXTRA_PADRAO), help="produtos cadastrados no Mac, fora do export (produtos_extra.csv)")
     ap.add_argument("--produto", type=int, help="índice do produto para começar")
     ap.add_argument("--cada", type=float, default=0.5, help="segundos entre quadros salvos")
     ap.add_argument("--rastreador", choices=("vit", "mil"), default="vit")
@@ -276,8 +382,8 @@ def main():
     a = ap.parse_args()
 
     if a.juntar:
-        juntar(a.juntar[0], a.saida, a.juntar[1]); return
-    prods = ler_produtos(a.produtos)
+        juntar(a.juntar[0], a.saida, a.juntar[1], a.val_sessao); return
+    prods = ler_produtos(a.produtos) + ler_extras(a.extras)[0]
     nomes = {i: n for i, n, _, _ in prods}
     if a.camera:
         fonte, cam, ao_vivo = url_camera(a.camera, a.senha_arquivo, a.sub), a.camera.split(".")[-1], True

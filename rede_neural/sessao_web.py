@@ -4,21 +4,23 @@
 # Mesma ideia do sessao_fotos.py (que continua valendo para a linha de comando), só que tudo numa página local:
 #   - escolhe a câmera (lista de app/cameras_conhecidas.json, ou digita o IP, ou a webcam do Mac para testar);
 #   - clica no produto na lista, que mostra quantas caixas cada um já tem no export e na sessão;
-#   - desenha a caixa em volta do produto com o mouse UMA vez; o rastreador segue o produto;
-#   - GRAVAR salva um quadro rotulado a cada meio segundo; as miniaturas mostram o que foi salvo e dá para apagar o que saiu ruim.
+#   - desenha a caixa em volta do produto com o mouse; a caixa fica fixa onde foi desenhada (R redesenha; --rastreador vit segue o produto);
+#   - ESPAÇO tira uma foto: o quadro inteiro salvo com a caixa já rotulada; as miniaturas mostram o que foi salvo e dá para apagar o
+#     que saiu ruim. Quem quiser quadros automáticos a cada meio segundo usa o botão Gravar contínuo.
 # Sai no mesmo formato do sessao_fotos.py, em rede_neural/sessoes/ (fora de dados/). Para treinar, a ponte é a mesma:
 #   .venv/bin/python sessao_fotos.py --juntar dados/dataset_yolo.zip dados/dataset_com_sessoes
 #
 # uso (dentro de rede_neural/):
 #   .venv/bin/python sessao_web.py                         # abre http://localhost:8787 e você escolhe a câmera na página
-#   .venv/bin/python sessao_web.py --camera 192.168.18.229 # já conecta nessa câmera (senha em app/senha_teste.txt)
+#   .venv/bin/python sessao_web.py --camera 192.168.18.229 # já conecta nessa câmera (senha em app/senha_teste.txt; aceita também uma URL rtsp:// completa)
 #   .venv/bin/python sessao_web.py --webcam 0              # webcam do Mac, para testar em casa
 #   .venv/bin/python sessao_web.py --video trecho.mp4      # um vídeo, para testar sem câmera
-# Opções: --porta 8787, --produtos (export zip/pasta), --saida (padrão rede_neural/sessoes), --cada 0.5, --rastreador vit|mil,
+# Opções: --porta 8787, --produtos (export zip/pasta), --saida (padrão rede_neural/sessoes), --cada 0.5, --rastreador fixo|vit|mil,
 #         --sub 0 (1 = stream leve), --senha-arquivo, --sem-abrir (não abre o navegador sozinho).
 #
 # Só biblioteca padrão + OpenCV: o servidor é o http.server do Python e o vídeo vai como MJPEG (um <img> na página).
-import argparse, csv, json, os, re, subprocess, sys, threading, time, webbrowser, zipfile
+import argparse, csv, json, os, re, socket, subprocess, sys, threading, time, webbrowser, zipfile
+from concurrent.futures import ThreadPoolExecutor
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -29,7 +31,7 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sessao_fotos import APP, AQUI, MODELO_VIT, Sessao, ler_produtos, novo_rastreador, url_camera  # noqa: E402
+from sessao_fotos import APP, AQUI, EXTRA_PADRAO, MODELO_VIT, Sessao, adicionar_extra, ler_extras, ler_produtos, novo_rastreador, url_camera  # noqa: E402
 
 LARGURA_TELA = 1280      # o vídeo vai para o navegador no máximo com esta largura (a foto salva é a original)
 LARGURA_MINI = 240
@@ -66,9 +68,49 @@ def contar_sessao(raiz):
     return cont
 
 
+VIVAS = {"ips": [], "quando": 0.0, "rodando": False}     # câmeras que responderam agora na porta RTSP (varredura rápida)
+
+
+def rede_local():
+    """Faixa /24 do IP que o Mac usa para sair (sem mandar nada: só consulta a rota)."""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(("8.8.8.8", 80)); ip = s.getsockname()[0]; s.close()
+    except OSError:
+        return None
+    return ip.rsplit(".", 1)[0]
+
+
+def varrer_rapido(espera=1.2):
+    """Testa a porta 554 em toda a faixa /24 em uns 5 s: as câmeras da loja trocam de IP com frequência (DHCP)."""
+    if VIVAS["rodando"]:
+        return VIVAS["ips"]
+    VIVAS["rodando"] = True
+    try:
+        base = rede_local()
+        if not base:
+            return VIVAS["ips"]
+        def tenta(i):
+            s = socket.socket(); s.settimeout(espera)
+            try:
+                s.connect((f"{base}.{i}", 554)); return f"{base}.{i}"
+            except OSError:
+                return None
+            finally:
+                s.close()
+        with ThreadPoolExecutor(64) as ex:
+            VIVAS["ips"] = [ip for ip in ex.map(tenta, range(1, 255)) if ip]
+        VIVAS["quando"] = time.time()
+        return VIVAS["ips"]
+    finally:
+        VIVAS["rodando"] = False
+
+
 def listar_cameras():
-    """IPs prováveis das câmeras: o que a última varredura achou (app/scan/cameras.json e app/cameras_conhecidas.json)."""
-    ips = []
+    """IPs prováveis das câmeras: as que respondem agora na porta RTSP primeiro, depois a última varredura
+    (app/cameras_conhecidas.json e app/scan/cameras.json). A varredura rápida é refeita em segundo plano a cada minuto."""
+    if time.time() - VIVAS["quando"] > 60 and not VIVAS["rodando"]:
+        threading.Thread(target=varrer_rapido, daemon=True).start()
+    ips = list(VIVAS["ips"])
     for fn in (APP / "cameras_conhecidas.json", APP / "scan" / "cameras.json"):
         try:
             for ip in json.loads(fn.read_text(encoding="utf-8")).get("provaveis_cameras", []):
@@ -114,8 +156,8 @@ class Fonte(threading.Thread):
                     self.erro = "sem imagem da câmera; reconectando..."
                     try:
                         self.cap.release(); self._abrir(); falhas = 0; self.erro = None
-                    except RuntimeError as e:
-                        self.erro = str(e); time.sleep(3)
+                    except RuntimeError:
+                        self.erro = f"{self.descricao} parou de responder; tentando de novo..."; time.sleep(3)
                 continue
             falhas = 0
             with self.trava:
@@ -147,10 +189,11 @@ class Fonte(threading.Thread):
 # ---------------------------------------------------------------- motor da sessão
 class Motor(threading.Thread):
     """Um laço só mexe no rastreador e salva: pega o último quadro, segue o produto, grava, e publica o JPEG para a página."""
-    def __init__(self, a, prods, sessao):
+    def __init__(self, a, prods, sessao, vendas=None):
         super().__init__(daemon=True)
         self.a, self.prods, self.sessao = a, prods, sessao
         self.nomes = {i: n for i, n, _, _ in prods}
+        self.vendas = vendas or {}
         self.export = contar_export(a.produtos)
         self.contagem = contar_sessao(sessao.raiz)
         self.trava = threading.Lock()
@@ -168,7 +211,7 @@ class Motor(threading.Thread):
 
     # --- preparação
     def _preparar_rastreador(self):
-        if self.tipo != "vit" or MODELO_VIT.exists():
+        if self.tipo != "vit" or MODELO_VIT.exists():   # "fixo" (padrão) não precisa de modelo nenhum
             return
         try:
             novo_rastreador("vit")
@@ -203,13 +246,18 @@ class Motor(threading.Thread):
             try:
                 if tipo == "camera":
                     ip = str(valor).strip()
-                    if not re.match(r"^\d{1,3}(\.\d{1,3}){3}$", ip):
-                        raise RuntimeError(f"IP inválido: {ip!r}")
-                    try:
-                        url = url_camera(ip, self.a.senha_arquivo, self.a.sub)
-                    except SystemExit as e:
-                        raise RuntimeError(str(e))
-                    nova = Fonte(url, True, ip.split(".")[-1], f"a câmera {ip}")
+                    if ip.startswith("rtsp://"):                    # URL completa digitada (outro modelo de câmera, ou um teste)
+                        host = urlparse(ip).hostname or "rtsp"
+                        nome = host.split(".")[-1] if re.match(r"^\d{1,3}(\.\d{1,3}){3}$", host) else re.sub(r"\W+", "", host)[:12]
+                        nova = Fonte(ip, True, nome or "rtsp", f"a câmera {host}")
+                    else:
+                        if not re.match(r"^\d{1,3}(\.\d{1,3}){3}$", ip):
+                            raise RuntimeError(f"IP inválido: {ip!r}")
+                        try:
+                            url = url_camera(ip, self.a.senha_arquivo, self.a.sub)
+                        except SystemExit as e:
+                            raise RuntimeError(str(e))
+                        nova = Fonte(url, True, ip.split(".")[-1], f"a câmera {ip}")
                 elif tipo == "webcam":
                     nova = Fonte(int(valor or 0), True, "mac", f"a webcam {valor or 0}")
                 else:
@@ -236,6 +284,7 @@ class Motor(threading.Thread):
         def rodar():
             self.procurando = True
             try:
+                varrer_rapido()                  # em 5 s a lista já mostra quem responde; a varredura completa segue atrás
                 subprocess.run([sys.executable, str(APP / "scan_cameras.py")], cwd=str(APP), timeout=240,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except Exception as e:
@@ -250,6 +299,24 @@ class Motor(threading.Thread):
                 self.limpar = True
             else:
                 self.caixa_nova = caixa
+
+    def definir_rastreador(self, tipo):
+        """Alterna entre caixa fixa e caixa que segue o produto; a caixa atual é mantida e, se for seguir, o rastreador parte dela."""
+        if tipo not in ("fixo", "vit", "mil"):
+            return
+        with self.trava:
+            self.tipo = tipo
+            if self.caixa is not None:
+                self.caixa_nova = self.caixa          # reinicia (ou dispensa) o rastreador a partir da caixa atual
+
+    def novo_produto(self, nome):
+        """Cadastra um produto que o export não tem (vai para produtos_extra.csv) e já o seleciona."""
+        with self.trava:
+            p = adicionar_extra(self.a.extras, self.prods, nome)
+            if p not in self.prods:
+                self.prods.append(p); self.nomes[p[0]] = p[1]; self.sessao.escrever_lista(self.prods)
+            self.produto = p[0]; self.gravando = False
+            return p[0]
 
     def definir_produto(self, indice):
         if indice in self.nomes:
@@ -343,7 +410,9 @@ class Motor(threading.Thread):
                 pedido, self.salvar_pedido = self.salvar_pedido, False
             if limpar:
                 self.rastreador, self.caixa, self.perdeu, self.score = None, None, False, 0.0
-            if nova:
+            if nova and self.tipo == "fixo":          # padrão: a caixa fica exatamente onde foi desenhada
+                self.rastreador, self.caixa, self.perdeu, self.score = None, tuple(int(v) for v in nova), False, 1.0
+            elif nova:
                 try:
                     r = novo_rastreador(self.tipo)
                 except Exception as e:
@@ -421,7 +490,7 @@ input[type=text]{width:150px}
 .pill.ok{color:var(--ok);border-color:#2a5c3f}.pill.err{color:var(--err);border-color:#6a2d2d}.pill.esp{color:var(--lar)}
 main{flex:1;display:grid;grid-template-columns:1fr 340px;grid-template-rows:1fr auto;gap:10px;padding:10px 14px;min-height:0}
 .video{grid-row:1;position:relative;background:#000;border-radius:10px;overflow:hidden;display:flex;align-items:center;justify-content:center;border:3px solid transparent;min-height:0}
-.video.perdeu{border-color:var(--err)}.video.gravando{border-color:var(--ok)}
+.video.perdeu{border-color:var(--err)}.video.gravando{border-color:var(--ok)}.video.flash{border-color:#fff;background:#fff}
 .video .quadro{position:relative;max-width:100%;max-height:100%}
 .video img{display:block;max-width:100%;max-height:calc(100vh - 230px);user-select:none;-webkit-user-drag:none}
 .video canvas{position:absolute;inset:0;cursor:crosshair}
@@ -437,7 +506,7 @@ main{flex:1;display:grid;grid-template-columns:1fr 340px;grid-template-rows:1fr 
 .score{width:90px;height:6px;background:var(--p2);border-radius:3px;overflow:hidden}.score i{display:block;height:100%;background:var(--ok)}
 aside{grid-row:1/3;grid-column:2;background:var(--p);border:1px solid var(--bord);border-radius:10px;display:flex;flex-direction:column;min-height:0}
 aside .topo{padding:10px 12px 6px;border-bottom:1px solid var(--bord)}aside h2{font-size:12px;letter-spacing:.05em;text-transform:uppercase;color:var(--mut);margin:0 0 8px}
-aside .topo input{width:100%;margin-bottom:6px}aside .topo .ord{display:flex;gap:6px;font-size:12px;color:var(--mut);align-items:center}
+aside .topo input{width:100%;margin-bottom:6px}aside .topo .novo{display:flex;gap:4px;margin-bottom:6px}aside .topo .novo input{flex:1;margin:0;font-size:12px}aside .topo .novo button{padding:3px 8px;font-size:12px;white-space:nowrap}.cont .v{color:var(--mut);font-size:10px}aside .topo .ord{display:flex;gap:6px;font-size:12px;color:var(--mut);align-items:center}
 .lista{flex:1;overflow:auto;padding:4px}
 .item{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:7px;cursor:pointer;border:1px solid transparent}
 .item:hover{background:var(--p2)}.item.sel{background:#1e3a5f;border-color:var(--azul)}
@@ -456,7 +525,7 @@ kbd{background:var(--p2);border:1px solid var(--bord);border-radius:4px;padding:
 <header>
   <h1>📸 Sessão de fotos</h1>
   <select id="cams"></select>
-  <input type="text" id="ip" placeholder="ou digite o IP">
+  <input type="text" id="ip" placeholder="ou digite o IP (ou rtsp://…)">
   <button class="prim" id="conectar">Conectar</button>
   <button id="webcam" title="webcam do Mac, para testar">Webcam</button>
   <button id="procurar" title="varre a rede atrás das câmeras (uns 2 min)">Procurar câmeras</button>
@@ -472,14 +541,17 @@ kbd{background:var(--p2);border:1px solid var(--bord);border-radius:4px;padding:
   <div class="barra">
     <div class="prod"><span id="pnome">—</span><small id="pcont"></small></div>
     <span class="estado sem" id="estado">desenhe a caixa</span>
-    <span title="confiança do rastreador" class="score"><i id="score" style="width:0"></i></span>
-    <button class="grav" id="gravar" disabled>● Gravar <kbd>espaço</kbd></button>
-    <button id="salvar" disabled>Salvar agora <kbd>S</kbd></button>
+    <span title="confiança do rastreador" class="score" id="scorebox"><i id="score" style="width:0"></i></span>
+    <button class="grav" id="salvar" disabled>📷 Foto <kbd>espaço</kbd></button>
     <button id="limpar">Redesenhar <kbd>R</kbd></button>
+    <button id="modo" title="fixa: a caixa fica onde foi desenhada · segue: um rastreador acompanha o produto">Caixa: fixa</button>
+    <span style="flex:1"></span>
+    <button id="gravar" disabled title="salva quadros sozinho, sem apertar nada" style="opacity:.75">● Gravar contínuo</button>
     <label style="color:var(--mut)">a cada <select id="cada"><option value="0.25">¼ s</option><option value="0.5" selected>½ s</option><option value="1">1 s</option><option value="2">2 s</option></select></label>
   </div>
   <aside>
     <div class="topo"><h2>Produtos</h2><input type="text" id="busca" placeholder="buscar produto…">
+      <div class="novo"><input type="text" id="novo" placeholder="cadastrar produto novo: nome como no market4u…"><button id="addnovo" title="cadastra e já seleciona">+ cadastrar</button></div>
       <div class="ord">ordem: <button id="ord" style="padding:2px 8px">menos fotos primeiro</button><span id="nprod"></span></div></div>
     <div class="lista" id="lista"></div>
   </aside>
@@ -504,15 +576,22 @@ $('#ip').onkeydown = e => { if (e.key === 'Enter') $('#conectar').click(); };
 $('#webcam').onclick = () => api('/api/fonte', {tipo: 'webcam', valor: 0});
 $('#procurar').onclick = () => api('/api/procurar', {});
 $('#gravar').onclick = () => est && api('/api/gravar', {gravando: !est.gravando});
-$('#salvar').onclick = () => api('/api/salvar', {});
+$('#salvar').onclick = async () => { await api('/api/salvar', {}); const v = $('#video'); v.classList.add('flash'); setTimeout(() => v.classList.remove('flash'), 250); };
 $('#limpar').onclick = () => api('/api/caixa', {});
 $('#cada').onchange = e => api('/api/cada', {cada: parseFloat(e.target.value)});
 $('#busca').oninput = desenharProdutos;
+$('#modo').onclick = () => est && api('/api/rastreador', {tipo: est.rastreador === 'fixo' ? 'vit' : 'fixo'});
+$('#addnovo').onclick = async () => {
+  const nome = $('#novo').value.trim(); if (!nome) return;
+  const r = await api('/api/produto_novo', {nome});
+  if (r && r.ok) { $('#novo').value = ''; $('#busca').value = ''; await carregarProdutos(); }
+  else alert(r && r.erro || 'não deu para cadastrar');
+};
+$('#novo').onkeydown = e => { if (e.key === 'Enter') $('#addnovo').click(); };
 $('#ord').onclick = () => { ordem = ordem === 'menos' ? 'nome' : 'menos'; $('#ord').textContent = ordem === 'menos' ? 'menos fotos primeiro' : 'por nome'; desenharProdutos(); };
 document.addEventListener('keydown', e => {
   if (e.target.matches('input,select,textarea')) return;
-  if (e.code === 'Space') { e.preventDefault(); $('#gravar').click(); }
-  else if (e.key === 's' || e.key === 'S') $('#salvar').click();
+  if (e.code === 'Space' || e.key === 's' || e.key === 'S') { e.preventDefault(); $('#salvar').click(); }
   else if (e.key === 'r' || e.key === 'R') $('#limpar').click();
 });
 
@@ -521,12 +600,12 @@ function desenharProdutos() {
   if (!est) return;
   const q = norm($('#busca').value); const cont = est.contagem || {};
   let lista = produtos.filter(p => !q || norm(p.nome).includes(q));
-  lista.sort((a, b) => ordem === 'menos' ? a.export - b.export || a.nome.localeCompare(b.nome) : a.nome.localeCompare(b.nome));   // só pelo export: a lista não pula enquanto você grava
+  lista.sort((a, b) => ordem === 'menos' ? a.export - b.export || (b.vendas || 0) - (a.vendas || 0) || a.nome.localeCompare(b.nome) : a.nome.localeCompare(b.nome));   // só pelo export (e vendas): a lista não pula enquanto você grava
   $('#lista').innerHTML = lista.map(p => {
     const s = cont[p.indice] || 0, tot = p.export + s;
     return `<div class="item ${p.indice === est.produto ? 'sel' : ''} ${tot < 10 ? 'pouco' : ''}" data-i="${p.indice}">
       <span class="idx">${p.indice}</span><span class="nome">${p.nome}</span>
-      <span class="cont"><b>${p.export}</b> export${s ? `<br><span class="s">+${s}</span> sessão` : ''}</span></div>`;
+      <span class="cont"><b>${p.export}</b> export${s ? `<br><span class="s">+${s}</span> sessão` : ''}${p.vendas ? `<br><span class="v">${p.vendas} vendidos</span>` : ''}</span></div>`;
   }).join('');
   $('#nprod').textContent = `${lista.length} de ${produtos.length}`;
   document.querySelectorAll('.item').forEach(el => el.onclick = () => api('/api/produto', {indice: parseInt(el.dataset.i)}));
@@ -576,12 +655,13 @@ async function atualizar() {
   const e = $('#estado');
   if (!est.caixa) { e.textContent = 'desenhe a caixa'; e.className = 'estado sem'; }
   else if (est.perdeu) { e.textContent = 'PERDI O PRODUTO: mostre de novo ou redesenhe'; e.className = 'estado perdeu'; }
-  else if (est.gravando) { e.textContent = `GRAVANDO a cada ${est.cada} s`; e.className = 'estado grav'; }
-  else { e.textContent = 'pausado — espaço grava'; e.className = 'estado pausa'; }
-  $('#score').style.width = `${Math.round((est.score || 0) * 100)}%`;
+  else if (est.gravando) { e.textContent = `GRAVANDO SOZINHO a cada ${est.cada} s`; e.className = 'estado grav'; }
+  else { e.textContent = 'pronto: espaço tira a foto'; e.className = 'estado pausa'; }
+  $('#score').style.width = `${Math.round((est.score || 0) * 100)}%`; $('#scorebox').style.display = est.rastreador === 'fixo' ? 'none' : '';
+  $('#modo').textContent = est.rastreador === 'fixo' ? 'Caixa: fixa' : 'Caixa: segue o produto';
   $('#gravar').disabled = !est.caixa; $('#salvar').disabled = !est.caixa;
-  $('#gravar').innerHTML = est.gravando ? '❚❚ Pausar <kbd>espaço</kbd>' : '● Gravar <kbd>espaço</kbd>';
-  $('#gravar').className = est.gravando ? '' : 'grav';
+  $('#gravar').textContent = est.gravando ? '❚❚ Parar o contínuo' : '● Gravar contínuo';
+  $('#gravar').style.opacity = est.gravando ? '1' : '.75';
   $('#nsess').textContent = est.n_sessao; $('#saida').textContent = est.saida;
   const chave = JSON.stringify(est.contagem) + est.produto;
   if (chave !== chaveCont) { chaveCont = chave; desenharProdutos(); }
@@ -624,7 +704,8 @@ class Servidor(BaseHTTPRequestHandler):
         elif rota == "/api/estado":
             self._json(m.estado())
         elif rota == "/api/produtos":
-            self._json([{"indice": i, "nome": n, "export": m.export.get(i, 0)} for i, n, _, _ in m.prods])
+            with m.trava:
+                self._json([{"indice": i, "nome": n, "export": m.export.get(i, 0), "vendas": m.vendas.get(i, 0)} for i, n, _, _ in sorted(m.prods)])
         elif rota == "/api/cameras":
             self._json({"cameras": listar_cameras()})
         elif rota.startswith("/sessao/mini/") or rota.startswith("/sessao/img/"):
@@ -662,6 +743,13 @@ class Servidor(BaseHTTPRequestHandler):
         elif rota == "/api/salvar":
             with m.trava:
                 m.salvar_pedido = True
+        elif rota == "/api/rastreador":
+            m.definir_rastreador(d.get("tipo", "fixo"))
+        elif rota == "/api/produto_novo":
+            try:
+                self._json({"ok": True, "indice": m.novo_produto(d.get("nome", ""))}); return
+            except ValueError as e:
+                self._json({"ok": False, "erro": str(e)}); return
         elif rota == "/api/cada":
             m.cada = max(0.1, float(d.get("cada", 0.5)))
         elif rota == "/api/apagar":
@@ -702,16 +790,20 @@ def main():
     ap.add_argument("--sub", type=int, default=0, help="0 = stream principal 1080p, 1 = leve")
     ap.add_argument("--produtos", default=str(AQUI / "dados" / "dataset_yolo.zip"), help="export (zip/pasta) ou produtos.csv")
     ap.add_argument("--saida", default=str(AQUI / "sessoes"), help="pasta da captura (padrão rede_neural/sessoes, fora de dados/)")
+    ap.add_argument("--extras", default=str(EXTRA_PADRAO), help="produtos cadastrados no Mac, fora do export (produtos_extra.csv)")
     ap.add_argument("--produto", type=int, help="índice do produto para começar")
     ap.add_argument("--cada", type=float, default=0.5, help="segundos entre quadros salvos")
-    ap.add_argument("--rastreador", choices=("vit", "mil"), default="vit")
+    ap.add_argument("--rastreador", choices=("fixo", "vit", "mil"), default="fixo",
+                    help="fixo (padrão): a caixa fica onde foi desenhada; vit/mil: um rastreador segue o produto")
     ap.add_argument("--score-min", type=float, default=0.3, help="confiança mínima do rastreador vit")
     ap.add_argument("--sem-abrir", action="store_true", help="não abre o navegador sozinho")
     a = ap.parse_args()
 
-    prods = ler_produtos(a.produtos)
+    threading.Thread(target=varrer_rapido, daemon=True).start()
+    extras, vendas = ler_extras(a.extras)
+    prods = ler_produtos(a.produtos) + extras
     sessao = Sessao(a.saida, prods, "x")
-    motor = Motor(a, prods, sessao)
+    motor = Motor(a, prods, sessao, vendas)
     motor.start()
     if a.camera:
         motor.trocar_fonte("camera", a.camera)

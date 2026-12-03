@@ -31,9 +31,9 @@ costumam ficar perto de zero; é aí que vale tirar mais fotos. Para comparar ex
 ## Mais fotos por produto: sessão de fotos nas câmeras (`sessao_web.py`)
 
 Com o Mac na rede da loja, a sessão de fotos roda numa página no navegador, sem precisar do servidor da loja: você escolhe a
-câmera, clica no produto na lista, mostra o produto à câmera, desenha a caixa uma vez com o mouse e um rastreador segue o produto
-enquanto você gira, aproxima e troca de mão. A cada meio segundo um quadro é salvo já rotulado, no formato do export e com os
-mesmos índices de produto:
+câmera, clica no produto na lista, mostra o produto à câmera e desenha a caixa com o mouse; a caixa fica fixa onde foi desenhada
+(R redesenha; `--rastreador vit` liga um rastreador que segue o produto). Cada toque na barra de espaço salva o quadro inteiro já
+rotulado, no formato do export e com os mesmos índices de produto:
 
 ```
 .venv/bin/python sessao_web.py                  # abre http://localhost:8787; senha das câmeras em app/senha_teste.txt
@@ -41,22 +41,39 @@ mesmos índices de produto:
 .venv/bin/python sessao_fotos.py --juntar dados/dataset_yolo.zip dados/dataset_com_sessoes   # export + sessões, para treinar
 ```
 
-- Na página: a lista de câmeras vem de `app/cameras_conhecidas.json` (ou digite o IP; **Procurar câmeras** varre a rede, uns 2 min);
+- Na página: a lista de câmeras vem de `app/cameras_conhecidas.json` (ou digite o IP, ou uma URL `rtsp://` completa; **Procurar câmeras**
+  varre a rede, uns 2 min, e a lista se atualiza sozinha);
   a lista de produtos mostra quantas caixas cada um tem no export e na sessão, com os de menos fotos primeiro (em amarelo os com menos
-  de 10); arrastar o mouse desenha a caixa; **Gravar** (espaço) salva a cada ½ s; **Salvar agora** (S); **Redesenhar** (R); trocar de
+  de 10); arrastar o mouse desenha a caixa; **espaço** (ou S) tira uma foto, o quadro inteiro já rotulado; **Redesenhar** (R);
+  **Gravar contínuo** salva sozinho a cada ½ s, para quem preferir; trocar de
   produto pausa a gravação. Borda vermelha = o rastreador perdeu o produto: mostre de novo ou redesenhe. As miniaturas embaixo
   mostram o que foi salvo (ficam de uma vez para a outra) e o ✕ apaga um quadro que saiu ruim. Na primeira vez o modelo do rastreador
   (1,3 MB) é baixado; sem internet ele cai para o rastreador MIL, mais fraco, e avisa.
+- Produtos que o export não conhece ficam em `rede_neural/produtos_extra.csv` (índices seguem os do export, a partir de 45; com
+  código de barras, categoria e unidades vendidas em 3 meses, da planilha "produtos vendidos" do market4u, 30/11/2026: os 61 mais
+  vendidos fora do export). O campo **cadastrar produto novo** da página acrescenta um e já o seleciona; use o nome exatamente como no
+  market4u, para casar depois com o cadastro do painel. O `--juntar` leva esses nomes para o `data.yaml` do dataset final.
+- As câmeras trocam de IP pelo DHCP (duas listas diferentes numa hora em 30/11). A página varre a porta 554 da rede ao abrir e a
+  cada minuto; as que respondem aparecem primeiro na lista. Reservar IP fixo no roteador resolve de vez.
 - `sessao_fotos.py --camera 192.168.18.229` faz o mesmo numa janela do OpenCV, com o produto escolhido por número no terminal.
 - Sai em `rede_neural/sessoes/` (`images/`, `labels/`, `data.yaml`, `produtos.csv`, `sessoes.csv` com o registro), de propósito
   fora de `dados/`: o notebook e o `treinar.py` só leem datasets prontos em `dados/`, nunca a captura. O `--juntar` é a ponte: gera um
   dataset novo em `dados/` (export + sessões), e é esse que se aponta em `DATASET`. O nome dos arquivos
   (`data-hora-cam_XXX`) faz o `avaliar.py` manter os quadros da mesma sessão na mesma parte. Quadros repetidos (mesma caixa e
   mesma imagem) não são salvos. `--cada` muda o intervalo; `--rastreador mil` dispensa o modelo (o padrão `vit` baixa 1,3 MB uma vez).
-- Protocolo: cada produto em 2 ou 3 câmeras, perto e longe, girando devagar, na mão e apoiado onde ele fica de verdade, em horários
-  diferentes. Começar pelos produtos com menos caixas. Um minuto por produto e por câmera dá uns 100 quadros.
-- Honestidade na medida: quadros de uma sessão são parecidos entre si e valem menos que fotos de clientes diferentes. Ao treinar
-  com `--juntar`, as sessões entram só no treino; a validação continua sendo as fotos do export.
+- **Decisão de 30/11/2026: só a câmera do caixa** (MAC `98:e5:5b:96:e7:c7`, IP 192.168.18.240 naquele dia; o IP muda, então confira pela imagem do balcão). A primeira sessão (130 quadros, 10 produtos, produto parado no balcão, 50 a 200 px de
+  1920) não mexeu no mAP: quadros do mesmo ponto são quase a mesma foto repetida. Protocolo que rende nessa câmera: produto **perto
+  da câmera** (erguer em direção a ela, ocupar pelo menos 200 px), **na mão como o cliente segura**, em vários pontos do balcão e
+  da esteira, com fundo variando (sacola, outros produtos, mão do caixa), em horários diferentes (luz muda). 20 quadros bem
+  diferentes por produto valem mais que 100 iguais. Começar pelos produtos que já têm caixa na validação e vão mal.
+- As fotos da sessão são **só treino** (decisão de 30/11): a validação vem de fotos avulsas, tiradas à parte. Opcionalmente,
+  `--val-sessao 0.25` separa essa fração dos quadros de cada produto para a validação, por blocos de tempo (o
+  último bloco de cada produto; produto com um bloco só cede o fim dele, que vale menos por ser parecido com o treino). Saem em
+  `images/val_sessao`; o `data.yaml` valida export + sessão e o `data_sessao.yaml` mede só a câmera da sessão:
+  `yolo val model=treinos/<treino>/run/weights/best.pt data=dados/dataset_com_sessoes/data_sessao.yaml imgsz=960`. Para a
+  parte da sessão medir de verdade, fotografe cada produto em **duas ou mais rodadas separadas por mais de 1 min** (outro ponto,
+  outra hora): a última rodada vira validação. Quadros de uma sessão são parecidos entre si e valem menos que fotos de clientes
+  diferentes.
 
 ## Medir de verdade: validação cruzada (`avaliar.py`)
 
